@@ -346,17 +346,15 @@ bool CSerialController::setRaw()
 	if (m_assertRTS) {
 		unsigned int y;
 		if (::ioctl(m_fd, TIOCMGET, &y) < 0) {
-			LogError("Cannot get the control attributes for %s", m_device.c_str());
-			::close(m_fd);
-			return false;
-		}
+			// pty（安卓虚拟串口）以及没有调制解调器控制线的串口不支持 TIOCMGET，
+			// 原来这里直接 close + return false 会让 MMDVMHost 退出，
+			// 改成只告警、继续往下走，RTS 有没有拉起来不影响数据收发
+			LogWarning("Cannot get the control attributes for %s, ignoring", m_device.c_str());
+		} else {
+			y |= TIOCM_RTS;
 
-		y |= TIOCM_RTS;
-
-		if (::ioctl(m_fd, TIOCMSET, &y) < 0) {
-			LogError("Cannot set the control attributes for %s", m_device.c_str());
-			::close(m_fd);
-			return false;
+			if (::ioctl(m_fd, TIOCMSET, &y) < 0)
+				LogWarning("Cannot set the control attributes for %s, ignoring", m_device.c_str());
 		}
 	}
 
