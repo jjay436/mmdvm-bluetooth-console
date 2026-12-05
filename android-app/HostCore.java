@@ -250,18 +250,19 @@ public final class HostCore {
         BluetoothDevice dev = adapter.getRemoteDevice(addr);
 
         Exception last = null;
+        String[] labels = {"标准通道", "标准通道-不加密", "反射通道1", "反射通道1-不加密"};
+        boolean[] insecure = {false, true, false, true};
+        int[] chans = {0, 0, 1, 1};
+
         for (int attempt = 1; attempt <= 3; attempt++) {
             try { adapter.cancelDiscovery(); } catch (Throwable ignored) { }
 
-            Object[] made = {
-                tryConnect(dev, false, 0, "标准通道"),
-                tryConnect(dev, true, 0, "标准通道-不加密"),
-                tryConnect(dev, false, 1, "反射通道1"),
-                tryConnect(dev, true, 1, "反射通道1-不加密")
-            };
-            for (Object o : made) if (o instanceof BluetoothSocket) {
-                log("蓝牙链路已建立（第 " + attempt + " 次尝试，走 " + lastErr.getMessage() + "）");
-                return (BluetoothSocket) o;
+            for (int k = 0; k < labels.length; k++) {
+                Object o = tryConnect(dev, insecure[k], chans[k], labels[k]);
+                if (o instanceof BluetoothSocket) {
+                    log("蓝牙链路已建立（第 " + attempt + " 次尝试，走 " + lastOkLabel + "）");
+                    return (BluetoothSocket) o;
+                }
             }
             if (lastErr != null) last = lastErr;
             if (attempt < 3) Thread.sleep(1500);
@@ -297,6 +298,7 @@ public final class HostCore {
 
     /** 依次尝试各种建链方式；成功返回 socket，失败返回 null 并把异常记到 lastErr */
     private static Exception lastErr = null;
+    private static String lastOkLabel = "";
 
     private static Object tryConnect(BluetoothDevice dev, boolean insecure, int channel, String label) {
         BluetoothSocket sock = null;
@@ -311,7 +313,7 @@ public final class HostCore {
                 sock = (BluetoothSocket) m.invoke(dev, Integer.valueOf(channel));
             }
             sock.connect();
-            lastErr = new Exception(label);
+            lastOkLabel = label;
             return sock;
         } catch (Exception e) {
             lastErr = new Exception(label + " → " + e.getMessage());

@@ -230,7 +230,7 @@ public class MainActivity extends Activity implements HostCore.Sink {
         Button btnCfg = makeButton("配置");
         btnCfg.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.7f));
         btnCfg.setOnClickListener(new View.OnClickListener() {
-            public void onClick(View v) { editConfig(); }
+            public void onClick(View v) { openBasicConfig(); }
         });
         rowBtn.addView(btnCfg);
         root.addView(rowBtn);
@@ -778,6 +778,154 @@ public class MainActivity extends Activity implements HostCore.Sink {
             out.close();
             in.close();
         } catch (Exception ignored) { }
+    }
+
+    // ---------- 基本设置（小白用，不用碰 ini） ----------
+
+    private java.util.List<String> readIniLines() {
+        java.util.List<String> out = new ArrayList<String>();
+        try {
+            java.io.BufferedReader r = new java.io.BufferedReader(
+                    new java.io.InputStreamReader(new java.io.FileInputStream(iniFile()), "UTF-8"));
+            String l;
+            while ((l = r.readLine()) != null) out.add(l);
+            r.close();
+        } catch (Exception ignored) { }
+        return out;
+    }
+
+    private String iniGet(java.util.List<String> lines, String sec, String key) {
+        boolean in = false;
+        for (String s : lines) {
+            String t = s.trim();
+            if (t.startsWith("[")) { in = t.equalsIgnoreCase("[" + sec + "]"); continue; }
+            if (in && t.startsWith(key + "=")) return t.substring(key.length() + 1).trim();
+        }
+        return "";
+    }
+
+    private void iniSet(java.util.List<String> lines, String sec, String key, String val) {
+        int hdr = -1, secEnd = -1;
+        for (int i = 0; i < lines.size(); i++) {
+            String t = lines.get(i).trim();
+            if (hdr < 0) {
+                if (t.equalsIgnoreCase("[" + sec + "]")) hdr = i;
+                continue;
+            }
+            if (t.startsWith("[")) { secEnd = i; break; }
+            if (t.startsWith(key + "=")) { lines.set(i, key + "=" + val); return; }
+        }
+        if (hdr < 0) { lines.add("[" + sec + "]"); lines.add(key + "=" + val); return; }
+        lines.add(secEnd < 0 ? lines.size() : secEnd, key + "=" + val);
+    }
+
+    private EditText formField(LinearLayout box, String label, String value, String hint, boolean password) {
+        TextView lb = new TextView(this);
+        lb.setText(label);
+        lb.setTextSize(12);
+        lb.setTextColor(Color.parseColor("#78909C"));
+        lb.setPadding(0, dp(8), 0, dp(2));
+        box.addView(lb);
+
+        EditText et = new EditText(this);
+        et.setText(value);
+        et.setHint(hint);
+        et.setSingleLine(true);
+        et.setTextSize(14);
+        et.setTextColor(Color.parseColor("#CFD8DC"));
+        et.setHintTextColor(Color.parseColor("#546E7A"));
+        et.setBackgroundColor(Color.parseColor("#0B0F14"));
+        et.setPadding(dp(8), dp(6), dp(8), dp(6));
+        if (password) et.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        box.addView(et);
+        return et;
+    }
+
+    private String hzToMhz(String hz) {
+        try {
+            double v = Double.parseDouble(hz.trim());
+            if (v > 10000) return String.format(java.util.Locale.US, "%.6f", v / 1000000.0);
+        } catch (Exception ignored) { }
+        return hz;
+    }
+
+    private String mhzToHz(String mhz) {
+        try {
+            double v = Double.parseDouble(mhz.trim());
+            if (v > 0 && v < 10000) return String.valueOf(Math.round(v * 1000000.0));
+        } catch (Exception ignored) { }
+        return mhz.trim();
+    }
+
+    private void openBasicConfig() {
+        ensureIni();
+        final java.util.List<String> lines = readIniLines();
+
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(16), dp(8), dp(16), dp(8));
+
+        final EditText etCs = formField(box, "呼号 Callsign", iniGet(lines, "General", "Callsign"), "例如 BD7MSL", false);
+        final EditText etId = formField(box, "DMR ID", iniGet(lines, "General", "Id"), "7 位数字，例如 4612980", false);
+        final EditText etPw = formField(box, "主服务器密码", iniGet(lines, "DMR Network", "Password"), "Brandmeister 自助页里设的那个", true);
+        final EditText etAddr = formField(box, "主服务器", iniGet(lines, "DMR Network", "Address"), "4602.master.brandmeister.network", false);
+        final EditText etNetPort = formField(box, "服务器端口", iniGet(lines, "DMR Network", "Port"), "62031", false);
+        final EditText etTx = formField(box, "发射频率 MHz", hzToMhz(iniGet(lines, "Info", "TXFrequency")), "434.300000", false);
+        final EditText etRx = formField(box, "接收频率 MHz", hzToMhz(iniGet(lines, "Info", "RXFrequency")), "434.350000", false);
+
+        TextView tip = new TextView(this);
+        tip.setText("保存后点「启动主机」生效。想改别的参数，点下方「高级」直接编辑 ini。");
+        tip.setTextSize(11);
+        tip.setTextColor(Color.parseColor("#78909C"));
+        tip.setPadding(0, dp(10), 0, 0);
+        box.addView(tip);
+
+        ScrollView sv = new ScrollView(this);
+        sv.addView(box);
+
+        new AlertDialog.Builder(this)
+                .setTitle("基本设置")
+                .setView(sv)
+                .setPositiveButton("保存", new DialogInterface.OnClickListener() {
+                    public void onClick(DialogInterface d, int w) {
+                        String cs = etCs.getText().toString().trim().toUpperCase();
+                        String id = etId.getText().toString().trim();
+                        String pw = etPw.getText().toString().trim();
+                        if (cs.length() < 3) { setStatus("呼号填一下（例如 BD7MSL）", "#FFB74D"); return; }
+                        if (id.length() < 4) { setStatus("DMR ID 填一下（数字）", "#FFB74D"); return; }
+                        if (pw.length() == 0) { setStatus("主服务器密码填一下，没有就先去 Brandmeister 自助页设置", "#FFB74D"); return; }
+
+                        java.util.List<String> out = new ArrayList<String>(lines);
+                        iniSet(out, "General", "Callsign", cs);
+                        iniSet(out, "General", "Id", id);
+                        iniSet(out, "DMR Network", "Password", pw);
+                        iniSet(out, "DMR Network", "Address", etAddr.getText().toString().trim());
+                        iniSet(out, "DMR Network", "Port", etNetPort.getText().toString().trim());
+                        iniSet(out, "Info", "TXFrequency", mhzToHz(etTx.getText().toString()));
+                        iniSet(out, "Info", "RXFrequency", mhzToHz(etRx.getText().toString()));
+                        // 屏幕上的呼号也跟着走
+                        iniSet(out, "Nextion", "Callsign", cs);
+
+                        try {
+                            StringBuilder sb = new StringBuilder();
+                            for (String s : out) sb.append(s).append('\n');
+                            FileOutputStream fo = new FileOutputStream(iniFile());
+                            fo.write(sb.toString().getBytes("UTF-8"));
+                            fo.close();
+                            setStatus("已保存：呼号 " + cs + " / ID " + id, "#66BB6A");
+                            appendLog("基本设置已保存：呼号 " + cs + "，DMR ID " + id + "，服务器 "
+                                    + etAddr.getText().toString().trim() + ":" + etNetPort.getText().toString().trim());
+                            appendLog("重启主机后生效（先点「停止」再「启动主机」）");
+                        } catch (Exception e) {
+                            setStatus("保存失败：" + e.getMessage(), "#EF5350");
+                        }
+                    }
+                })
+                .setNeutralButton("高级", new DialogInterface.OnClickListener() {
+                    public void onClick(DialogInterface d, int w) { editConfig(); }
+                })
+                .setNegativeButton("取消", null)
+                .show();
     }
 
     private void editConfig() {
