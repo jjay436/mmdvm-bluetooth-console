@@ -22,8 +22,10 @@ import android.view.ViewGroup;
 import android.widget.AdapterView;
 import android.widget.ArrayAdapter;
 import android.widget.Button;
+import android.widget.CheckBox;
 import android.widget.EditText;
 import android.widget.LinearLayout;
+import android.widget.ListView;
 import android.widget.ScrollView;
 import android.widget.Spinner;
 import android.widget.TextView;
@@ -231,6 +233,28 @@ public class MainActivity extends Activity implements HostCore.Sink {
         rowBtn.addView(btnCfg);
         root.addView(rowBtn);
 
+        // 服务器 / 呼号库（对齐 PC 面板「服务器与数据」页）
+        LinearLayout rowData = new LinearLayout(this);
+        rowData.setOrientation(LinearLayout.HORIZONTAL);
+        rowData.setPadding(0, dp(6), 0, 0);
+
+        Button btnSrv = makeButton("BM 服务器");
+        btnSrv.setTextSize(13);
+        btnSrv.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        btnSrv.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) { openServers(); }
+        });
+        rowData.addView(btnSrv);
+
+        Button btnIds = makeButton("呼号库");
+        btnIds.setTextSize(13);
+        btnIds.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        btnIds.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) { openIds(); }
+        });
+        rowData.addView(btnIds);
+        root.addView(rowData);
+
         // 日志工具行
         LinearLayout rowLog = new LinearLayout(this);
         rowLog.setOrientation(LinearLayout.HORIZONTAL);
@@ -431,6 +455,257 @@ public class MainActivity extends Activity implements HostCore.Sink {
             i.putExtra(HostService.EXTRA_MODE, HostCore.MODE_NONE);
         }
         if (Build.VERSION.SDK_INT >= 26) startForegroundService(i); else startService(i);
+    }
+
+    // ---------- BM 服务器列表（对齐 PC 面板的「服务器与数据」页） ----------
+
+    private void refreshSrvList(List<BmServers.Entry> all, List<String> shown,
+                                List<BmServers.Entry> shownRef, DarkAdapter ad,
+                                String kw, boolean onlineOnly, TextView tvStat) {
+        shown.clear();
+        shownRef.clear();
+        String k = kw == null ? "" : kw.trim().toLowerCase();
+        for (BmServers.Entry e : all) {
+            if (onlineOnly && !"在线".equals(e.state)) continue;
+            if (k.length() > 0) {
+                String hay = (e.id + " " + e.region + " " + e.host + " " + e.port).toLowerCase();
+                if (!hay.contains(k)) continue;
+            }
+            shownRef.add(e);
+            shown.add(e.label());
+        }
+        ad.notifyDataSetChanged();
+    }
+
+    private void openServers() {
+        final List<BmServers.Entry> all = BmServers.load(this);
+        final List<String> shown = new ArrayList<String>();
+        final List<BmServers.Entry> shownRef = new ArrayList<BmServers.Entry>();
+
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(12), dp(8), dp(12), dp(4));
+
+        final EditText etFilter = new EditText(this);
+        etFilter.setHint("筛选：中国 / 46 / master");
+        etFilter.setSingleLine(true);
+        etFilter.setTextSize(13);
+        etFilter.setTextColor(Color.parseColor("#CFD8DC"));
+        etFilter.setHintTextColor(Color.parseColor("#607D8B"));
+        etFilter.setBackgroundColor(Color.parseColor("#0B0F14"));
+        etFilter.setPadding(dp(8), dp(6), dp(8), dp(6));
+        box.addView(etFilter);
+
+        final CheckBox cbOnline = new CheckBox(this);
+        cbOnline.setText("只看在线");
+        cbOnline.setTextSize(13);
+        cbOnline.setTextColor(Color.parseColor("#CFD8DC"));
+        box.addView(cbOnline);
+
+        final TextView tvStat = new TextView(this);
+        tvStat.setTextSize(11);
+        tvStat.setTextColor(Color.parseColor("#78909C"));
+        tvStat.setText(DataTools.currentMaster(iniFile()) + "   共 " + all.size() + " 台");
+        tvStat.setPadding(0, dp(2), 0, dp(4));
+        box.addView(tvStat);
+
+        final DarkAdapter ad = new DarkAdapter(this, shown, Color.parseColor("#CFD8DC"));
+
+        final ListView lv = new ListView(this);
+        lv.setAdapter(ad);
+        lv.setBackgroundColor(Color.parseColor("#0B0F14"));
+        int h = (int) (getResources().getDisplayMetrics().heightPixels * 0.40);
+        lv.setLayoutParams(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, h));
+        box.addView(lv);
+
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setPadding(0, dp(6), 0, 0);
+
+        final Button bCheck = makeButton("检测在线");
+        bCheck.setTextSize(13);
+        bCheck.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        row.addView(bCheck);
+
+        Button bReset = makeButton("恢复默认");
+        bReset.setTextSize(13);
+        bReset.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        row.addView(bReset);
+        box.addView(row);
+
+        TextView tip = new TextView(this);
+        tip.setText("点一行即把它填进 [DMR Network]。检测是对每台做一次 TCP 62031 探测（并发 8、1.5 秒超时）；"
+                + "显示「主机可达」= 域名通但端口连不上，「超时/离线」多为网络或防火墙。探测失败不代表不能用，以日志 Logged into the master 为准。");
+        tip.setTextSize(10);
+        tip.setTextColor(Color.parseColor("#78909C"));
+        tip.setPadding(0, dp(6), 0, 0);
+        box.addView(tip);
+
+        refreshSrvList(all, shown, shownRef, ad, "", false, tvStat);
+
+        etFilter.addTextChangedListener(new android.text.TextWatcher() {
+            public void afterTextChanged(android.text.Editable e) {
+                refreshSrvList(all, shown, shownRef, ad, e.toString(), cbOnline.isChecked(), tvStat);
+            }
+            public void beforeTextChanged(CharSequence s, int a, int b, int c) { }
+            public void onTextChanged(CharSequence s, int a, int b, int c) { }
+        });
+
+        cbOnline.setOnCheckedChangeListener(new android.widget.CompoundButton.OnCheckedChangeListener() {
+            public void onCheckedChanged(android.widget.CompoundButton b, boolean checked) {
+                refreshSrvList(all, shown, shownRef, ad, etFilter.getText().toString(), checked, tvStat);
+            }
+        });
+
+        bCheck.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                bCheck.setEnabled(false);
+                tvStat.setText("检测中…（并发 8，单台 1.5 秒超时）");
+                new Thread(new Runnable() {
+                    public void run() {
+                        java.util.concurrent.ExecutorService pool = java.util.concurrent.Executors.newFixedThreadPool(8);
+                        List<java.util.concurrent.Future<?>> fs = new ArrayList<java.util.concurrent.Future<?>>();
+                        for (final BmServers.Entry e : all) {
+                            fs.add(pool.submit(new Runnable() {
+                                public void run() { e.state = DataTools.probe(e.host, e.port, 1500); }
+                            }));
+                        }
+                        for (java.util.concurrent.Future<?> f : fs) {
+                            try { f.get(); } catch (Throwable ignored) { }
+                        }
+                        pool.shutdown();
+                        runOnUiThread(new Runnable() {
+                            public void run() {
+                                bCheck.setEnabled(true);
+                                int online = 0;
+                                for (BmServers.Entry e : all) if ("在线".equals(e.state)) online++;
+                                tvStat.setText("检测完成：在线 " + online + " / " + all.size()
+                                        + "    " + DataTools.currentMaster(iniFile()));
+                                refreshSrvList(all, shown, shownRef, ad, etFilter.getText().toString(),
+                                        cbOnline.isChecked(), tvStat);
+                                appendLog("服务器检测完成：在线 " + online + " / " + all.size());
+                            }
+                        });
+                    }
+                }).start();
+            }
+        });
+
+        bReset.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                all.clear();
+                all.addAll(BmServers.defaults());
+                BmServers.save(MainActivity.this, all);
+                refreshSrvList(all, shown, shownRef, ad, etFilter.getText().toString(), cbOnline.isChecked(), tvStat);
+                tvStat.setText("已恢复内置 " + all.size() + " 台    " + DataTools.currentMaster(iniFile()));
+                appendLog("服务器列表已恢复默认（" + all.size() + " 台）");
+            }
+        });
+
+        lv.setOnItemClickListener(new AdapterView.OnItemClickListener() {
+            public void onItemClick(AdapterView<?> p, View v, int pos, long id) {
+                if (pos < 0 || pos >= shownRef.size()) return;
+                final BmServers.Entry e = shownRef.get(pos);
+                new AlertDialog.Builder(MainActivity.this)
+                        .setTitle("填入配置")
+                        .setMessage(e.id + " " + e.region + "\n" + e.host + ":" + e.port
+                                + "\n\n把 MMDVM.ini 的 [DMR Network] 改成这台服务器？")
+                        .setPositiveButton("填入", new android.content.DialogInterface.OnClickListener() {
+                            public void onClick(android.content.DialogInterface d, int w) {
+                                ensureIni();
+                                try {
+                                    String s = DataTools.applyServer(iniFile(), e);
+                                    tvStat.setText("已写入 " + s + "    " + DataTools.currentMaster(iniFile()));
+                                    boolean running = HostCore.isRunning();
+                                    appendLog("主服务器已改为 " + s + (running ? "，重启主机生效" : "，点「启动主机」生效"));
+                                    setStatus("已切换：" + e.id + " " + e.region, "#4FC3F7");
+                                } catch (Throwable t) {
+                                    appendLog("写入配置失败：" + t.getMessage());
+                                }
+                            }
+                        })
+                        .setNegativeButton("取消", null)
+                        .show();
+            }
+        });
+
+        AlertDialog dlg = new AlertDialog.Builder(this)
+                .setTitle("Brandmeister 服务器")
+                .setView(box)
+                .setPositiveButton("关闭", null)
+                .show();
+        try {
+            dlg.getWindow().setLayout((int) (getResources().getDisplayMetrics().widthPixels * 0.95),
+                    ViewGroup.LayoutParams.WRAP_CONTENT);
+        } catch (Throwable ignored) { }
+    }
+
+    // ---------- 呼号库 ----------
+
+    private void openIds() {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(14), dp(10), dp(14), dp(6));
+
+        final TextView tvInfo = new TextView(this);
+        tvInfo.setTextSize(12);
+        tvInfo.setTextColor(Color.parseColor("#CFD8DC"));
+        tvInfo.setText(DataTools.idsInfo(getFilesDir()));
+        box.addView(tvInfo);
+
+        TextView tip = new TextView(this);
+        tip.setText("来源 database.radioid.net/static/user.csv（约 17 MB），下载后自动裁成 MMDVMHost 用的 DMRIds.dat（约 30 万条，只留 ID/呼号/名字）。"
+                + "更新完要重启主机才生效。");
+        tip.setTextSize(10);
+        tip.setTextColor(Color.parseColor("#78909C"));
+        tip.setPadding(0, dp(6), 0, dp(8));
+        box.addView(tip);
+
+        final Button bUp = makeButton("下载更新呼号库");
+        bUp.setTextColor(Color.parseColor("#4FC3F7"));
+        box.addView(bUp);
+
+        bUp.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                bUp.setEnabled(false);
+                tvInfo.setText("正在下载…");
+                new Thread(new Runnable() {
+                    public void run() {
+                        try {
+                            final int n = DataTools.updateIds(getFilesDir(), new DataTools.Progress() {
+                                public void onStatus(final String text) {
+                                    runOnUiThread(new Runnable() {
+                                        public void run() { tvInfo.setText(text); }
+                                    });
+                                }
+                            });
+                            runOnUiThread(new Runnable() {
+                                public void run() {
+                                    bUp.setEnabled(true);
+                                    tvInfo.setText("更新完成，共 " + n + " 条\n" + DataTools.idsInfo(getFilesDir()));
+                                    appendLog("呼号库已更新：" + n + " 条" + (HostCore.isRunning() ? "（重启主机生效）" : ""));
+                                    setStatus("呼号库已更新：" + n + " 条", "#4FC3F7");
+                                }
+                            });
+                        } catch (final Throwable t) {
+                            runOnUiThread(new Runnable() {
+                                public void run() {
+                                    bUp.setEnabled(true);
+                                    tvInfo.setText("更新失败：" + t.getMessage() + "\n" + DataTools.idsInfo(getFilesDir()));
+                                    appendLog("呼号库更新失败：" + t.getMessage());
+                                }
+                            });
+                        }
+                    }
+                }).start();
+            }
+        });
+
+        new AlertDialog.Builder(this)
+                .setTitle("呼号库（DMRIds.dat）")
+                .setView(box)
+                .setPositiveButton("关闭", null)
+                .show();
     }
 
     // ---------- 配置编辑 ----------
