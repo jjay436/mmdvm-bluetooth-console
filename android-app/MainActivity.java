@@ -1,13 +1,16 @@
-package com.bd7msl.bt2tcp;
+package com.bd7msl.mmdvmphone;
 
 import android.Manifest;
 import android.app.Activity;
-import android.bluetooth.BluetoothAdapter;
-import android.bluetooth.BluetoothDevice;
-import android.bluetooth.BluetoothSocket;
+import android.app.AlertDialog;
+import android.content.BroadcastReceiver;
+import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.graphics.Typeface;
+import android.hardware.usb.UsbDevice;
 import android.os.Build;
 import android.os.Bundle;
 import android.text.InputType;
@@ -16,6 +19,7 @@ import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
+import android.widget.AdapterView;
 import android.widget.ArrayAdapter;
 import android.widget.Button;
 import android.widget.EditText;
@@ -24,46 +28,90 @@ import android.widget.ScrollView;
 import android.widget.Spinner;
 import android.widget.TextView;
 
+import java.io.BufferedReader;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
 import java.io.InputStream;
-import java.io.OutputStream;
-import java.net.InetAddress;
-import java.net.ServerSocket;
-import java.net.Socket;
-import java.text.SimpleDateFormat;
+import java.io.InputStreamReader;
 import java.util.ArrayList;
-import java.util.Date;
-import java.util.Locale;
+import java.util.List;
 import java.util.Set;
-import java.util.UUID;
 
 /**
- * MMDVM 蓝牙桥：把蓝牙 SPP 串口桥接为本地 TCP，
- * BlueDV / DroidStar 用 127.0.0.1:<端口> 连接即可。
+ * MMDVM 手机主机 —— 在手机上直接运行 MMDVMHost，
+ * 通过蓝牙 SPP 或 USB OTG 接 MMDVM 热点板。
  */
-public class MainActivity extends Activity {
+public class MainActivity extends Activity implements HostCore.Sink {
 
-    private static final UUID SPP_UUID = UUID.fromString("00001101-0000-1000-8000-00805F9B34FB");
     private static final int REQ_BT = 1001;
 
     private TextView tvStatus;
     private TextView tvLog;
+    private Spinner spMode;
     private Spinner spDevice;
-    private EditText etPort;
+    private Button btnStart;
+    private Button btnStop;
 
-    private final ArrayList<BluetoothDevice> devices = new ArrayList<BluetoothDevice>();
-    private ArrayAdapter<String> deviceAdapter;
+    private final List<String> deviceKeys = new ArrayList<String>();
+    private DarkAdapter deviceAdapter;
 
-    private volatile boolean running = false;
-    private BluetoothSocket btSocket;
-    private ServerSocket serverSocket;
-    private Thread bridgeThread;
+    /** 统一指定颜色的下拉适配器，避免系统浅色主题下文字和深色背景糊在一起 */
+    private class DarkAdapter extends ArrayAdapter<String> {
+        private final int color;
+
+        DarkAdapter(Context ctx, List<String> items, int color) {
+            super(ctx, android.R.layout.simple_spinner_item, items);
+            this.color = color;
+            setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+        }
+
+        @Override
+        public View getView(int position, View convertView, ViewGroup parent) {
+            TextView tv = (TextView) super.getView(position, convertView, parent);
+            tv.setTextColor(color);
+            tv.setTextSize(14);
+            tv.setSingleLine(true);
+            tv.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);
+            return tv;
+        }
+
+        @Override
+        public View getDropDownView(int position, View convertView, ViewGroup parent) {
+            TextView tv = (TextView) super.getDropDownView(position, convertView, parent);
+            tv.setTextColor(color);
+            tv.setTextSize(14);
+            tv.setBackgroundColor(Color.parseColor("#1E2630"));
+            tv.setPadding(dp(12), dp(10), dp(12), dp(10));
+            return tv;
+        }
+    }
+
+    private final BroadcastReceiver usbReceiver = new BroadcastReceiver() {
+        @Override
+        public void onReceive(Context context, Intent intent) {
+            if ("com.bd7msl.mmdvmphone.USB_PERMISSION".equals(intent.getAction())) {
+                boolean ok = intent.getBooleanExtra("permission", false);
+                appendLog(ok ? "USB 授权成功" : "USB 授权被拒绝");
+            }
+        }
+    };
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         setContentView(buildUi());
+
+        HostCore.addSink(this);
+        String h = HostCore.history();
+        if (h.length() > 0) tvLog.setText(h);
+
+        if (HostCore.isRunning()) {
+            setStatus("运行中", "#66BB6A");
+        }
+
         requestBtPermission();
-        fillDevices();
+        refreshDevices();
     }
 
     private int dp(int v) {
@@ -77,88 +125,113 @@ public class MainActivity extends Activity {
         root.setPadding(dp(14), dp(14), dp(14), dp(10));
 
         TextView title = new TextView(this);
-        title.setText("MMDVM 蓝牙桥");
+        title.setText("MMDVM 手机主机");
         title.setTextColor(Color.parseColor("#4FC3F7"));
         title.setTextSize(20);
         title.setTypeface(Typeface.DEFAULT_BOLD);
         root.addView(title);
 
         TextView sub = new TextView(this);
-        sub.setText("蓝牙串口转本地 TCP，让 BlueDV / DroidStar 通过蓝牙连热点板");
+        sub.setText("手机本地跑 MMDVMHost，蓝牙或 USB 接热点板，WiFi 连 DMR 网络");
         sub.setTextColor(Color.parseColor("#8899AA"));
         sub.setTextSize(12);
         sub.setPadding(0, dp(2), 0, dp(10));
         root.addView(sub);
 
         tvStatus = new TextView(this);
-        tvStatus.setText("未连接");
+        tvStatus.setText("空闲");
         tvStatus.setTextColor(Color.parseColor("#FFB74D"));
         tvStatus.setTextSize(14);
         tvStatus.setPadding(0, 0, 0, dp(8));
         root.addView(tvStatus);
 
-        LinearLayout row1 = new LinearLayout(this);
-        row1.setOrientation(LinearLayout.HORIZONTAL);
-        row1.setGravity(Gravity.CENTER_VERTICAL);
+        // 连接方式
+        LinearLayout rowMode = new LinearLayout(this);
+        rowMode.setOrientation(LinearLayout.HORIZONTAL);
+        rowMode.setGravity(Gravity.CENTER_VERTICAL);
+
+        TextView lblMode = new TextView(this);
+        lblMode.setText("连接方式");
+        lblMode.setTextColor(Color.parseColor("#CFD8DC"));
+        lblMode.setPadding(0, 0, dp(8), 0);
+        rowMode.addView(lblMode);
+
+        spMode = new Spinner(this);
+        spMode.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        spMode.setBackgroundColor(Color.parseColor("#1E2630"));
+        List<String> modes = new ArrayList<String>();
+        modes.add("蓝牙串口 (SPP)");
+        modes.add("USB OTG 串口");
+        modes.add("不接硬件");
+        ArrayAdapter<String> modeAdapter = new DarkAdapter(this, modes, Color.parseColor("#CFD8DC"));
+        spMode.setAdapter(modeAdapter);
+        spMode.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
+            public void onItemSelected(AdapterView<?> p, View v, int pos, long id) { refreshDevices(); }
+            public void onNothingSelected(AdapterView<?> p) { }
+        });
+        rowMode.addView(spMode);
+        root.addView(rowMode);
+
+        // 设备
+        LinearLayout rowDev = new LinearLayout(this);
+        rowDev.setOrientation(LinearLayout.HORIZONTAL);
+        rowDev.setGravity(Gravity.CENTER_VERTICAL);
+        rowDev.setPadding(0, dp(6), 0, 0);
 
         spDevice = new Spinner(this);
         spDevice.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        deviceAdapter = new ArrayAdapter<String>(this, android.R.layout.simple_spinner_dropdown_item, new ArrayList<String>());
+        spDevice.setBackgroundColor(Color.parseColor("#1E2630"));
+        deviceAdapter = new DarkAdapter(this, new ArrayList<String>(), Color.parseColor("#CFD8DC"));
         spDevice.setAdapter(deviceAdapter);
-        row1.addView(spDevice);
+        rowDev.addView(spDevice);
+
+        Button btnAuto = makeButton("自动识别");
+        btnAuto.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) { autoDetect(); }
+        });
+        rowDev.addView(btnAuto);
 
         Button btnRefresh = makeButton("刷新");
         btnRefresh.setOnClickListener(new View.OnClickListener() {
-            public void onClick(View v) {
-                fillDevices();
-            }
+            public void onClick(View v) { refreshDevices(); }
         });
-        row1.addView(btnRefresh);
-        root.addView(row1);
+        rowDev.addView(btnRefresh);
+        root.addView(rowDev);
 
-        LinearLayout row2 = new LinearLayout(this);
-        row2.setOrientation(LinearLayout.HORIZONTAL);
-        row2.setGravity(Gravity.CENTER_VERTICAL);
-        row2.setPadding(0, dp(8), 0, dp(8));
+        // 按钮
+        LinearLayout rowBtn = new LinearLayout(this);
+        rowBtn.setOrientation(LinearLayout.HORIZONTAL);
+        rowBtn.setPadding(0, dp(10), 0, 0);
 
-        TextView lbl = new TextView(this);
-        lbl.setText("本地端口");
-        lbl.setTextColor(Color.parseColor("#CFD8DC"));
-        lbl.setPadding(0, 0, dp(8), 0);
-        row2.addView(lbl);
-
-        etPort = new EditText(this);
-        etPort.setText("2000");
-        etPort.setInputType(InputType.TYPE_CLASS_NUMBER);
-        etPort.setTextColor(Color.WHITE);
-        etPort.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        row2.addView(etPort);
-        root.addView(row2);
-
-        LinearLayout row3 = new LinearLayout(this);
-        row3.setOrientation(LinearLayout.HORIZONTAL);
-
-        Button btnStart = makeButton("启动桥接");
+        btnStart = makeButton("启动主机");
         btnStart.setTextColor(Color.parseColor("#66BB6A"));
         btnStart.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         btnStart.setOnClickListener(new View.OnClickListener() {
-            public void onClick(View v) {
-                startBridge();
-            }
+            public void onClick(View v) { doStart(); }
         });
-        row3.addView(btnStart);
+        rowBtn.addView(btnStart);
 
-        Button btnStop = makeButton("停止");
+        btnStop = makeButton("停止");
         btnStop.setTextColor(Color.parseColor("#EF5350"));
         btnStop.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         btnStop.setOnClickListener(new View.OnClickListener() {
             public void onClick(View v) {
-                stopBridge();
+                Intent i = new Intent(MainActivity.this, HostService.class);
+                i.setAction(HostService.ACTION_STOP);
+                startService(i);
             }
         });
-        row3.addView(btnStop);
-        root.addView(row3);
+        rowBtn.addView(btnStop);
 
+        Button btnCfg = makeButton("配置");
+        btnCfg.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.7f));
+        btnCfg.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) { editConfig(); }
+        });
+        rowBtn.addView(btnCfg);
+        root.addView(rowBtn);
+
+        // 日志
         ScrollView sv = new ScrollView(this);
         LinearLayout.LayoutParams lpSv = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f);
         lpSv.topMargin = dp(10);
@@ -175,7 +248,7 @@ public class MainActivity extends Activity {
         root.addView(sv);
 
         TextView tip = new TextView(this);
-        tip.setText("提示：先在系统蓝牙里配对热点板；保持本 App 在前台；BlueDV 选 TCP，地址 127.0.0.1，端口同上。");
+        tip.setText("提示：点「自动识别」会自动挑出 MMDVM 设备（蓝牙按名字匹配，USB 认 CH340/CP210x/FTDI 芯片）。蓝牙模式先在系统里配对热点板；USB 模式用 OTG 线接板子并允许授权。运行中可直接锁屏，通知栏可停止。");
         tip.setTextColor(Color.parseColor("#78909C"));
         tip.setTextSize(11);
         tip.setPadding(0, dp(8), 0, 0);
@@ -194,25 +267,7 @@ public class MainActivity extends Activity {
         return b;
     }
 
-    private void log(final String msg) {
-        runOnUiThread(new Runnable() {
-            public void run() {
-                String stamp = new SimpleDateFormat("HH:mm:ss", Locale.US).format(new Date());
-                String t = tvLog.getText().toString();
-                if (t.length() > 20000) t = t.substring(0, 20000);
-                tvLog.setText(stamp + "  " + msg + "\n" + t);
-            }
-        });
-    }
-
-    private void setStatus(final String msg, final String color) {
-        runOnUiThread(new Runnable() {
-            public void run() {
-                tvStatus.setText(msg);
-                tvStatus.setTextColor(Color.parseColor(color));
-            }
-        });
-    }
+    // ---------- 权限 ----------
 
     private boolean hasBtPermission() {
         if (Build.VERSION.SDK_INT >= 31) {
@@ -223,7 +278,10 @@ public class MainActivity extends Activity {
 
     private void requestBtPermission() {
         if (Build.VERSION.SDK_INT >= 31 && !hasBtPermission()) {
-            requestPermissions(new String[]{Manifest.permission.BLUETOOTH_CONNECT, Manifest.permission.BLUETOOTH_SCAN}, REQ_BT);
+            requestPermissions(new String[]{
+                    Manifest.permission.BLUETOOTH_CONNECT,
+                    Manifest.permission.BLUETOOTH_SCAN
+            }, REQ_BT);
         }
     }
 
@@ -231,165 +289,237 @@ public class MainActivity extends Activity {
     public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
         if (requestCode == REQ_BT) {
-            if (hasBtPermission()) {
-                fillDevices();
-            } else {
-                log("没有蓝牙权限，无法访问已配对设备");
-            }
+            refreshDevices();
         }
     }
 
-    private void fillDevices() {
+    // ---------- 设备列表 ----------
+
+    private void refreshDevices() {
+        if (deviceAdapter == null) return;
         deviceAdapter.clear();
-        devices.clear();
-        if (!hasBtPermission()) {
-            deviceAdapter.add("（需要蓝牙权限）");
-            requestBtPermission();
-            return;
+        deviceKeys.clear();
+
+        int mode = spMode == null ? 0 : spMode.getSelectedItemPosition();
+
+        if (mode == 0) {
+            if (!hasBtPermission()) {
+                deviceAdapter.add("（需要蓝牙权限）");
+                requestBtPermission();
+                return;
+            }
+            android.bluetooth.BluetoothAdapter adapter = android.bluetooth.BluetoothAdapter.getDefaultAdapter();
+            if (adapter == null) { deviceAdapter.add("（本机没有蓝牙）"); return; }
+            if (!adapter.isEnabled()) { deviceAdapter.add("（蓝牙未打开）"); return; }
+            Set<android.bluetooth.BluetoothDevice> bonded = adapter.getBondedDevices();
+            if (bonded == null || bonded.isEmpty()) { deviceAdapter.add("（没有已配对的设备）"); return; }
+            for (android.bluetooth.BluetoothDevice d : bonded) {
+                String name;
+                try { name = d.getName(); } catch (Throwable t) { name = "未知设备"; }
+                deviceAdapter.add((name == null ? "未知设备" : name) + "  " + d.getAddress());
+                deviceKeys.add(d.getAddress());
+            }
+        } else if (mode == 1) {
+            List<UsbDevice> list = UsbCdc.candidates(this);
+            if (list.isEmpty()) { deviceAdapter.add("（没找到 USB 串口设备，插上 OTG 再刷新）"); return; }
+            for (UsbDevice d : list) {
+                deviceAdapter.add(d.getProductName() + "  " + d.getDeviceName());
+                deviceKeys.add(d.getDeviceName());
+            }
+        } else {
+            deviceAdapter.add("（不使用硬件）");
+            deviceKeys.add("");
         }
-        BluetoothAdapter adapter = BluetoothAdapter.getDefaultAdapter();
-        if (adapter == null) {
-            deviceAdapter.add("（本机无蓝牙）");
-            return;
-        }
-        if (!adapter.isEnabled()) {
-            deviceAdapter.add("（蓝牙未打开）");
-            return;
-        }
-        Set<BluetoothDevice> bonded = adapter.getBondedDevices();
-        if (bonded == null || bonded.isEmpty()) {
-            deviceAdapter.add("（没有已配对设备）");
-            return;
-        }
-        for (BluetoothDevice d : bonded) {
-            devices.add(d);
-            String name = d.getName();
-            deviceAdapter.add((name == null ? "未知设备" : name) + "  " + d.getAddress());
-        }
-        log("找到 " + devices.size() + " 个已配对设备");
     }
 
-    private void startBridge() {
-        if (running) {
-            log("已经在运行");
+    // ---------- 自动识别 ----------
+
+    private void autoDetect() {
+        if (deviceAdapter == null) return;
+        int mode = spMode == null ? 0 : spMode.getSelectedItemPosition();
+        refreshDevices();
+
+        if (mode == 0) {
+            int best = -1;
+            for (int i = 0; i < deviceAdapter.getCount() && i < deviceKeys.size(); i++) {
+                String label = deviceAdapter.getItem(i);
+                if (label == null) continue;
+                if (label.toUpperCase().contains("MMDVM")) { best = i; break; }
+            }
+            if (best < 0 && deviceKeys.size() > 0) best = 0;
+            if (best < 0) { appendLog("自动识别：没有找到已配对的蓝牙设备，先到系统蓝牙里配对热点板"); return; }
+            spDevice.setSelection(best);
+            setStatus("已识别：" + deviceAdapter.getItem(best), "#4FC3F7");
+            appendLog("自动识别：选中蓝牙 " + deviceAdapter.getItem(best)
+                    + (deviceKeys.get(best).isEmpty() ? "" : "  点「启动主机」开跑"));
+        } else if (mode == 1) {
+            List<UsbDevice> list = UsbCdc.candidates(this);
+            if (list.isEmpty()) { appendLog("自动识别：没找到 USB 串口设备，插上 OTG 线再试"); return; }
+            int best = -1;
+            for (int i = 0; i < list.size(); i++) {
+                int vid = list.get(i).getVendorId();
+                // CH340 / CP210x / FTDI / PL2303 都是常见的热点板串口芯片
+                if (vid == 0x1A86 || vid == 0x10C4 || vid == 0x0403 || vid == 0x067B) { best = i; break; }
+            }
+            if (best < 0) best = 0;
+            String name = list.get(best).getProductName();
+            spDevice.setSelection(best);
+            setStatus("已识别：" + (name == null ? "USB 串口" : name), "#4FC3F7");
+            appendLog("自动识别：选中 USB " + (name == null ? "" : name) + "  " + list.get(best).getDeviceName());
+        } else {
+            appendLog("自动识别：当前是「不接硬件」模式，不需要选设备");
+        }
+    }
+
+    // ---------- 启动 ----------
+
+    private void doStart() {
+        if (HostCore.isRunning()) {
+            appendLog("已经在运行了");
             return;
         }
+        int mode = spMode.getSelectedItemPosition();
         int idx = spDevice.getSelectedItemPosition();
-        if (idx < 0 || idx >= devices.size()) {
-            log("请先选择一个已配对的热点板");
+        if (idx < 0 || idx >= deviceKeys.size()) {
+            appendLog("请先选择设备");
             return;
         }
-        final BluetoothDevice dev = devices.get(idx);
-        final int port;
+        String key = deviceKeys.get(idx);
+
+        Intent i = new Intent(this, HostService.class);
+        i.setAction(HostService.ACTION_START);
+        if (mode == 0) {
+            i.putExtra(HostService.EXTRA_MODE, HostCore.MODE_BT);
+            i.putExtra(HostService.EXTRA_BT, key);
+        } else if (mode == 1) {
+            UsbDevice d = UsbCdc.findByName(this, key);
+            if (d != null && !UsbCdc.hasPermission(this, d)) {
+                UsbCdc.requestPermission(this, d);
+                appendLog("已弹出 USB 授权，允许后再点一次启动");
+                return;
+            }
+            i.putExtra(HostService.EXTRA_MODE, HostCore.MODE_USB);
+            i.putExtra(HostService.EXTRA_USB, key);
+        } else {
+            i.putExtra(HostService.EXTRA_MODE, HostCore.MODE_NONE);
+        }
+        if (Build.VERSION.SDK_INT >= 26) startForegroundService(i); else startService(i);
+    }
+
+    // ---------- 配置编辑 ----------
+
+    private File iniFile() {
+        return new File(getFilesDir(), "MMDVM.ini");
+    }
+
+    private void ensureIni() {
+        File f = iniFile();
+        if (f.exists()) return;
         try {
-            port = Integer.parseInt(etPort.getText().toString().trim());
+            InputStream in = getAssets().open("MMDVM.ini");
+            FileOutputStream out = new FileOutputStream(f);
+            byte[] buf = new byte[8192];
+            int n;
+            while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+            out.close();
+            in.close();
+        } catch (Exception ignored) { }
+    }
+
+    private void editConfig() {
+        ensureIni();
+        final EditText et = new EditText(this);
+        et.setTextSize(11);
+        et.setTypeface(Typeface.MONOSPACE);
+        et.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
+        et.setGravity(Gravity.TOP | Gravity.START);
+        et.setTextColor(Color.parseColor("#CFD8DC"));
+        et.setBackgroundColor(Color.parseColor("#0B0F14"));
+        et.setPadding(dp(10), dp(10), dp(10), dp(10));
+
+        try {
+            StringBuilder sb = new StringBuilder();
+            BufferedReader r = new BufferedReader(new InputStreamReader(new FileInputStream(iniFile()), "UTF-8"));
+            String line;
+            while ((line = r.readLine()) != null) sb.append(line).append('\n');
+            r.close();
+            et.setText(sb.toString());
         } catch (Exception e) {
-            log("端口号不对");
-            return;
+            et.setText("");
         }
-        running = true;
-        setStatus("正在连接 " + dev.getAddress() + " …", "#FFB74D");
-        log("连接蓝牙 " + dev.getAddress());
 
-        bridgeThread = new Thread(new Runnable() {
-            public void run() {
-                try {
-                    BluetoothSocket sock;
-                    try {
-                        sock = dev.createRfcommSocketToServiceRecord(SPP_UUID);
-                        sock.connect();
-                    } catch (Exception first) {
-                        log("标准通道失败，尝试反射通道 1");
-                        java.lang.reflect.Method m = dev.getClass().getMethod("createRfcommSocket", int.class);
-                        sock = (BluetoothSocket) m.invoke(dev, Integer.valueOf(1));
-                        sock.connect();
-                    }
-                    btSocket = sock;
-                    log("蓝牙已连接");
-                    setStatus("蓝牙已连接，等待 BlueDV 接入…", "#66BB6A");
+        ScrollView sv = new ScrollView(this);
+        sv.addView(et);
 
-                    ServerSocket ss = new ServerSocket(port, 1, InetAddress.getByName("127.0.0.1"));
-                    serverSocket = ss;
-                    log("本地 TCP 已监听 127.0.0.1:" + port);
-
-                    while (running) {
-                        Socket client = ss.accept();
-                        log("BlueDV 已接入");
-                        setStatus("已桥接：蓝牙 ↔ 127.0.0.1:" + port, "#66BB6A");
-                        pumpBoth(client);
+        new AlertDialog.Builder(this)
+                .setTitle("MMDVM.ini（改完点保存，重启主机生效）")
+                .setView(sv)
+                .setPositiveButton("保存", new android.content.DialogInterface.OnClickListener() {
+                    public void onClick(android.content.DialogInterface d, int w) {
+                        try {
+                            FileOutputStream out = new FileOutputStream(iniFile());
+                            out.write(et.getText().toString().getBytes("UTF-8"));
+                            out.close();
+                            appendLog("配置已保存");
+                        } catch (Exception e) {
+                            appendLog("保存失败：" + e.getMessage());
+                        }
                     }
-                } catch (Exception e) {
-                    if (running) {
-                        log("出错：" + e.getClass().getSimpleName() + " " + e.getMessage());
-                        setStatus("连接失败", "#EF5350");
-                    }
-                } finally {
-                    closeQuietly();
-                    if (running) {
-                        running = false;
-                        setStatus("已停止", "#FFB74D");
-                    }
-                }
-            }
-        }, "bt-bridge");
-        bridgeThread.start();
+                })
+                .setNegativeButton("取消", null)
+                .show();
     }
 
-    private void pumpBoth(final Socket client) {
-        Thread up = new Thread(new Runnable() {
-            public void run() {
-                try {
-                    InputStream in = btSocket.getInputStream();
-                    OutputStream out = client.getOutputStream();
-                    byte[] buf = new byte[1024];
-                    int n;
-                    while (running && (n = in.read(buf)) > 0) {
-                        out.write(buf, 0, n);
-                        out.flush();
-                    }
-                } catch (Exception e) {
-                    log("蓝牙到 TCP 结束：" + e.getMessage());
-                }
-            }
+    // ---------- HostCore.Sink ----------
+
+    @Override
+    public void onLog(final String line) {
+        runOnUiThread(new Runnable() {
+            public void run() { appendLog(line); }
         });
-        Thread down = new Thread(new Runnable() {
-            public void run() {
-                try {
-                    InputStream in = client.getInputStream();
-                    OutputStream out = btSocket.getOutputStream();
-                    byte[] buf = new byte[1024];
-                    int n;
-                    while (running && (n = in.read(buf)) > 0) {
-                        out.write(buf, 0, n);
-                        out.flush();
-                    }
-                } catch (Exception e) {
-                    log("TCP 到蓝牙结束：" + e.getMessage());
-                }
-            }
+    }
+
+    @Override
+    public void onStatus(final String text, final boolean isRunning) {
+        runOnUiThread(new Runnable() {
+            public void run() { setStatus(text, isRunning ? "#66BB6A" : "#FFB74D"); }
         });
-        up.start();
-        down.start();
     }
 
-    private void stopBridge() {
-        log("正在停止…");
-        running = false;
-        closeQuietly();
-        setStatus("已停止", "#FFB74D");
+    private void appendLog(String line) {
+        String t = tvLog.getText().toString();
+        t = line + "\n" + t;
+        if (t.length() > 30000) t = t.substring(0, 30000);
+        tvLog.setText(t);
     }
 
-    private void closeQuietly() {
-        try { if (serverSocket != null) serverSocket.close(); } catch (Exception ignored) { }
-        try { if (btSocket != null) btSocket.close(); } catch (Exception ignored) { }
-        serverSocket = null;
-        btSocket = null;
+    private void setStatus(String text, String color) {
+        tvStatus.setText(text);
+        tvStatus.setTextColor(Color.parseColor(color));
+    }
+
+    // ---------- 生命周期 ----------
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        IntentFilter f = new IntentFilter("com.bd7msl.mmdvmphone.USB_PERMISSION");
+        if (Build.VERSION.SDK_INT >= 33) {
+            registerReceiver(usbReceiver, f, Context.RECEIVER_NOT_EXPORTED);
+        } else {
+            registerReceiver(usbReceiver, f);
+        }
+    }
+
+    @Override
+    protected void onPause() {
+        try { unregisterReceiver(usbReceiver); } catch (Throwable ignored) { }
+        super.onPause();
     }
 
     @Override
     protected void onDestroy() {
-        running = false;
-        closeQuietly();
+        HostCore.removeSink(this);
         super.onDestroy();
     }
 }
