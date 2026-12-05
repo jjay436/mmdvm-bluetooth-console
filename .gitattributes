@@ -1,0 +1,6 @@
+* text=auto eol=lf
+*.exe binary
+*.png binary
+*.dat binary
+*.tft binary
+*.HMI binary
