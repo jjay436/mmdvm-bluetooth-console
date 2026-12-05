@@ -5,8 +5,9 @@ $fw  = "C:\Windows\Microsoft.NET\Framework64\v4.0.30319"
 $src = Split-Path -Parent $MyInvocation.MyCommand.Path
 
 & $csc /nologo /target:winexe /platform:anycpu /optimize+ /nostdlib+ `
-  "/r:$fw\mscorlib.dll" "/r:$fw\System.dll" "/r:$fw\System.Core.dll" "/r:$fw\System.Drawing.dll" /r"$fw\System.Windows.Forms.dll" `
+  "/r:$fw\mscorlib.dll" "/r:$fw\System.dll" "/r:$fw\System.Core.dll" "/r:$fw\System.Drawing.dll" "/r:$fw\System.Windows.Forms.dll" `
   "/out:$src\MMDVMPanel.exe" "$src\Panel.cs"
+if ($LASTEXITCODE -ne 0) { throw "编译失败" }
 
 Write-Host ""
 Write-Host ("产物: " + (Join-Path $src "MMDVMPanel.exe"))
