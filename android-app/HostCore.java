@@ -129,7 +129,6 @@ public final class HostCore {
                         btSock = connectSpp(btAddr);
                         linkIn = btSock.getInputStream();
                         linkOut = btSock.getOutputStream();
-                        log("蓝牙链路已建立");
                     } else if (MODE_USB.equals(mode)) {
                         UsbDevice d = UsbCdc.findByName(ctx, usbName);
                         if (d == null) throw new Exception("找不到 USB 设备 " + usbName);
@@ -250,17 +249,50 @@ public final class HostCore {
         if (adapter == null) throw new Exception("本机没有蓝牙适配器");
         BluetoothDevice dev = adapter.getRemoteDevice(addr);
 
-        BluetoothSocket sock;
-        try {
-            sock = dev.createRfcommSocketToServiceRecord(SPP_UUID);
-            sock.connect();
-        } catch (Exception first) {
-            log("标准 SPP 通道失败，改用反射通道 1");
-            java.lang.reflect.Method m = dev.getClass().getMethod("createRfcommSocket", int.class);
-            sock = (BluetoothSocket) m.invoke(dev, Integer.valueOf(1));
-            sock.connect();
+        Exception last = null;
+        for (int attempt = 1; attempt <= 3; attempt++) {
+            try { adapter.cancelDiscovery(); } catch (Throwable ignored) { }
+
+            Object[] made = {
+                tryConnect(dev, false, 0, "标准通道"),
+                tryConnect(dev, true, 0, "标准通道-不加密"),
+                tryConnect(dev, false, 1, "反射通道1"),
+                tryConnect(dev, true, 1, "反射通道1-不加密")
+            };
+            for (Object o : made) if (o instanceof BluetoothSocket) {
+                log("蓝牙链路已建立（第 " + attempt + " 次尝试，走 " + lastErr.getMessage() + "）");
+                return (BluetoothSocket) o;
+            }
+            if (lastErr != null) last = lastErr;
+            if (attempt < 3) Thread.sleep(1500);
         }
-        return sock;
+        throw last == null ? new Exception("蓝牙连接失败") : last;
+    }
+
+    /** 依次尝试各种建链方式；成功返回 socket，失败返回 null 并把异常记到 lastErr */
+    private static Exception lastErr = null;
+
+    private static Object tryConnect(BluetoothDevice dev, boolean insecure, int channel, String label) {
+        BluetoothSocket sock = null;
+        try {
+            if (channel == 0) {
+                sock = insecure
+                        ? dev.createInsecureRfcommSocketToServiceRecord(SPP_UUID)
+                        : dev.createRfcommSocketToServiceRecord(SPP_UUID);
+            } else {
+                java.lang.reflect.Method m = dev.getClass()
+                        .getMethod(insecure ? "createInsecureRfcommSocket" : "createRfcommSocket", int.class);
+                sock = (BluetoothSocket) m.invoke(dev, Integer.valueOf(channel));
+            }
+            sock.connect();
+            lastErr = new Exception(label);
+            return sock;
+        } catch (Exception e) {
+            lastErr = new Exception(label + " → " + e.getMessage());
+            log(label + " 失败：" + e.getMessage());
+            try { if (sock != null) sock.close(); } catch (Throwable ignored) { }
+            return null;
+        }
     }
 
     // ---------- 配置文件 ----------

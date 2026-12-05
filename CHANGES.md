@@ -1,55 +1,5 @@
 # 改动清单
 
-## v1.4（2026-12-05）
-
-### 真机修复：手机端启动即退出
-
-Pixel 8 / Android 17 上点「启动主机」报 `MMDVMHost 进程已退出，exitCode=1`，日志只有：
-
-```
-M: Opening the MMDVM
-E: Cannot get the control attributes for /dev/pts/0
-```
-
-原因：`SerialController.cpp` 的 `setRaw()` 在 `assertRTS` 为真时对设备 `ioctl(TIOCMGET)` 读 RTS。App 传给 Host 的是 pty 虚拟串口，没有调制解调器控制线，ioctl 必然失败；原代码失败即 `close()` + `return false`，Host 直接退出。与蓝牙、权限、ABI 无关（该机为 arm64-v8a，二进制可正常执行）。
-
-修法（`source/MMDVM-Host-20200630/SerialController.cpp`，仅 POSIX 分支）：`TIOCMGET`/`TIOCMSET` 失败改为 `LogWarning(... ignoring)` 并继续，不再关串口。Windows 分支未动，PC 版 exe 行为不变。
-
-### 手机端 v1.4
-
-- MMDVMHost 从 `nativeLibraryDir` 直接执行（Android 10+ 对私有目录 exec 有 SELinux 限制），失败才回退复制
-- 启动打印环境自检：机型 / Android 版本 / ABI / nativeLibraryDir 可执行性 / 二进制大小
-- 原生库加载、pty 创建失败会打印具体原因；Host 退出打印 `exitCode`
-- 新增「复制日志」「清屏」按钮
-- 版本 1.4 / versionCode 4
-
-### 验收
-
-```
-W: Cannot get the control attributes for /dev/pts/0, ignoring
-I: MMDVM protocol version: 1, description: MMDVM_HS_Dual_Hat-v1.5.2 ... GitID #89daa20
-M: MMDVMHost-20200630 is running
-M: DMR, Logged into the master successfully
-```
-
----
-## v1.2（2026-12-05）
-
-### PC 面板 `panel/`
-
-- 新增「服务器与数据」页：内置 28 条 BM 主服务器（`<ID>.master.brandmeister.network:62031`），支持关键字筛选、只看在线、并发 TCP 探测、一键填入配置；列表存 `servers.csv` 可手改，也能恢复默认。
-- 新增 BM 数据卡：一键下载 `database.radioid.net/static/user.csv`，裁成 `RADIO_ID,CALLSIGN,FIRST_NAME` 覆盖 `DMRIds.dat`（实测 319,240 条），先写临时文件再替换。
-- 配置页新增「自动识别串口」：读注册表 `HKLM\SYSTEM\CurrentControlSet\Enum\BTHENUM`，按蓝牙设备名匹配 MMDVM 的 MAC，再找对应 SPP 端口的 `PortName`，不占用端口即可识别。
-- 修复：下载呼号库时报「未能创建 SSL/TLS 安全通道」（未指定 TLS 1.2）。
-- 修复：`build.ps1` 的 `/r"..."` 引号写法导致 `CS2007`。
-
-### 手机端 `android-app/`
-
-- 新增「自动识别」按钮：蓝牙模式按设备名匹配 MMDVM，USB 模式按 VID 识别 CH340 / CP210x / FTDI / PL2303。
-- 修复深色背景文字看不清：应用改用 `Theme.Material.NoActionBar` 深色主题，下拉框和下拉菜单用自定义适配器显式指定颜色，配置弹窗输入框改深底浅字。
-- 版本 1.2 / versionCode 2。
-
----
 基线：`g4klx/MMDVMHost` 提交 `d0fa27bfd1d5331a06fc71d0f67369eb97baac95`（Version.h = 20200630）。
 
 ## 1. 显示子系统告警修复（源码补丁）
@@ -91,3 +41,29 @@ if (type != "None" && !type.empty())
 - `[DMR Id Lookup] File=DMRIds.dat`，`Time=24`
 
 仓库内的 `MMDVM.ini.example` 已对呼号、DMR ID、服务器地址与密码脱敏。
+## 4. 安卓端改为「手机主机」（v1.2 → v1.5）
+
+目录：`android-app/`
+
+早期版本只做串口→TCP 桥（`MMDVM蓝牙桥.apk`），协议交给 BlueDV。v1.2 起改为把 MMDVMHost 交叉编译进 APK，手机自己就是主机：
+
+- `HostCore.java`：把 MMDVMHost（arm64 交叉编译，`libmmdvmhost.so`）当可执行文件拉起；用 pty 给它提供虚拟串口，Host 侧 `[Modem] Port` 运行时改写成 `/dev/pts/N`，协议走 `uart`
+- `jni/ptymux.c`：`posix_openpt` + `grantpt` + `unlockpt` + `ptsname`，桥接蓝牙 SPP 与 pty
+- `UsbCdc.java`：直连 CH340/CP210x/FTDI 的 `/dev/bus/usb/...`，走 USB 时无需蓝牙
+- `BmServers.java`（v1.5）：内置 28 台 Brandmeister 主服务器，支持筛选、只看在线、TCP 62031 探测、恢复默认，点行直接改写 ini 的 `[DMR Network] Address`
+- `DataTools.java`（v1.5）：下载 `database.radioid.net/static/user.csv` 并裁剪成 `DMRIds.dat`（实测 319,240 条 / 6 MB，与 PC 端条数一致）
+- `HostCore.connectSpp()`（v1.5 加固）：标准 SPP / 不加密 SPP / 反射通道 1 / 反射通道 1 不加密 四种方式依次尝试，失败即关闭 socket，整体重试 3 轮，避免失败连接占住资源导致后续一律连不上
+
+### 关键补丁：`SerialController.cpp` 的 RTS 降级
+
+`source/MMDVM-Host-20200630/MMDVMHost/SerialController.cpp::setRaw()`
+
+打开串口后若 `m_assertRTS` 为真，代码会对设备 `ioctl(TIOCMGET)` 读调制解调器控制线。pty 没有这些线，ioctl 必失败，原逻辑 `close(); return false;` 直接让 Host 退出（日志 `E: Cannot get the control attributes for /dev/pts/0`，exitCode=1）。
+
+改为：`TIOCMGET` / `TIOCMSET` 失败时只 `LogWarning(... ignoring)` 并继续。**仅改 POSIX 分支，Windows 分支未动**，PC 端 exe 行为不变。备份：`SerialController.cpp.bak-rts`。
+
+### 真机验收（Pixel 8 / Android 17 / arm64-v8a）
+
+- 主机日志：`MMDVM protocol version: 1, description: MMDVM_HS_Dual_Hat-v1.5.2 ... GitID #89daa20` → `is running` → `DMR, Logged into the master successfully` → `received network voice header from 4610604 to TG 46020`
+- BM 服务器：28 条列表正常，检测结果「在线 0/28，多数主机可达、少数超时」，与 PC 面板结论一致；点行填入把 ini 从 `43.129.83.124` 改到 `4602.master.brandmeister.network` 生效
+- 呼号库：下载完成「319240 条，6 MB」
