@@ -231,6 +231,33 @@ public class MainActivity extends Activity implements HostCore.Sink {
         rowBtn.addView(btnCfg);
         root.addView(rowBtn);
 
+        // 日志工具行
+        LinearLayout rowLog = new LinearLayout(this);
+        rowLog.setOrientation(LinearLayout.HORIZONTAL);
+        rowLog.setPadding(0, dp(10), 0, 0);
+
+        Button btnCopy = makeButton("复制日志");
+        btnCopy.setTextSize(12);
+        btnCopy.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        btnCopy.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                android.content.ClipboardManager cm =
+                        (android.content.ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+                cm.setPrimaryClip(android.content.ClipData.newPlainText("MMDVM log", tvLog.getText().toString()));
+                setStatus("日志已复制到剪贴板", "#4FC3F7");
+            }
+        });
+        rowLog.addView(btnCopy);
+
+        Button btnClear = makeButton("清屏");
+        btnClear.setTextSize(12);
+        btnClear.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.6f));
+        btnClear.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) { tvLog.setText(""); }
+        });
+        rowLog.addView(btnClear);
+        root.addView(rowLog);
+
         // 日志
         ScrollView sv = new ScrollView(this);
         LinearLayout.LayoutParams lpSv = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f);
