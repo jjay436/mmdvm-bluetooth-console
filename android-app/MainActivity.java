@@ -7,6 +7,7 @@ import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.content.DialogInterface;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.graphics.Typeface;
@@ -49,6 +50,7 @@ public class MainActivity extends Activity implements HostCore.Sink {
     private static final int REQ_BT = 1001;
 
     private TextView tvStatus;
+    private boolean repairHintShown = false;
     private TextView tvLog;
     private Spinner spMode;
     private Spinner spDevice;
@@ -253,6 +255,14 @@ public class MainActivity extends Activity implements HostCore.Sink {
             public void onClick(View v) { openIds(); }
         });
         rowData.addView(btnIds);
+
+        Button btnRepair = makeButton("重配蓝牙");
+        btnRepair.setTextSize(13);
+        btnRepair.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        btnRepair.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) { repairBluetooth(); }
+        });
+        rowData.addView(btnRepair);
         root.addView(rowData);
 
         // 日志工具行
@@ -772,12 +782,83 @@ public class MainActivity extends Activity implements HostCore.Sink {
                 .show();
     }
 
+    // ---------- 蓝牙重配 ----------
+
+    /** 蓝牙 -1（socket closed）多半是配对记录失效，这里做一键解绑 + 重新配对 */
+    private void repairBluetooth() {
+        int mode = spMode == null ? 0 : spMode.getSelectedItemPosition();
+        if (mode != 0) {
+            setStatus("重配蓝牙只用于「蓝牙串口」模式", "#FFB74D");
+            return;
+        }
+        int idx = spDevice == null ? -1 : spDevice.getSelectedItemPosition();
+        if (idx < 0 || idx >= deviceKeys.size()) {
+            setStatus("先在下面选一个已配对的蓝牙设备", "#FFB74D");
+            return;
+        }
+        final String addr = deviceKeys.get(idx);
+        final String name = deviceAdapter == null ? addr : String.valueOf(deviceAdapter.getItem(idx));
+
+        new AlertDialog.Builder(this)
+                .setTitle("重配蓝牙")
+                .setMessage(name + "  " + addr + "\n\n"
+                        + "手机里这条配对记录失效时，连接会被板子直接关掉（日志 read ret: -1），"
+                        + "清掉旧配对再配一次就能恢复。\n\n"
+                        + "点「自动重配」：App 尝试解绑并重新发起配对，系统会弹配对框，输入板子的 PIN（一般为 1234 或 0000）。\n"
+                        + "若系统不允许自动解绑，会跳转到蓝牙设置，点该设备 →「清除」→ 返回这里点「刷新」，再点设备重新配对。")
+                .setPositiveButton("自动重配", new DialogInterface.OnClickListener() {
+                    public void onClick(DialogInterface d, int w) { doRepair(addr); }
+                })
+                .setNeutralButton("打开蓝牙设置", new DialogInterface.OnClickListener() {
+                    public void onClick(DialogInterface d, int w) { openBtSettings(); }
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    private void doRepair(final String addr) {
+        setStatus("正在解绑…", "#4FC3F7");
+        new Thread(new Runnable() {
+            public void run() {
+                final String r = HostCore.repairBond(addr);
+                runOnUiThread(new Runnable() {
+                    public void run() {
+                        if ("ok".equals(r)) {
+                            setStatus("已解绑并重新发起配对", "#4FC3F7");
+                            appendLog("已解绑 " + addr + " 并重新发起配对，请在系统弹窗输入 PIN（1234 / 0000）");
+                            appendLog("配对完成后点「刷新」，确认设备回到列表，再点「启动主机」");
+                        } else {
+                            setStatus("系统不允许自动解绑，请在设置里手动清除", "#FFB74D");
+                            appendLog("自动解绑失败：" + r);
+                            openBtSettings();
+                        }
+                    }
+                });
+            }
+        }).start();
+    }
+
+    private void openBtSettings() {
+        try {
+            startActivity(new Intent(android.provider.Settings.ACTION_BLUETOOTH_SETTINGS));
+        } catch (Throwable t) {
+            setStatus("打不开蓝牙设置：" + t.getMessage(), "#EF5350");
+        }
+    }
+
     // ---------- HostCore.Sink ----------
 
     @Override
     public void onLog(final String line) {
         runOnUiThread(new Runnable() {
-            public void run() { appendLog(line); }
+            public void run() {
+                appendLog(line);
+                if (!repairHintShown && line.indexOf("read failed") >= 0) {
+                    repairHintShown = true;
+                    setStatus("蓝牙被板子直接断开，配对可能失效 → 点「重配蓝牙」", "#FFB74D");
+                    appendLog("提示：这是配对记录失效的典型现象，点上面「重配蓝牙」清掉重配一次即可");
+                }
+            }
         });
     }
 

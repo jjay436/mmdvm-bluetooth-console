@@ -269,6 +269,32 @@ public final class HostCore {
         throw last == null ? new Exception("蓝牙连接失败") : last;
     }
 
+    /** 一键重配：解绑 + 重新发起配对。返回 "ok" 或失败原因文字 */
+    static String repairBond(String addr) {
+        try {
+            BluetoothAdapter adapter = BluetoothAdapter.getDefaultAdapter();
+            if (adapter == null) return "本机没有蓝牙适配器";
+            BluetoothDevice dev = adapter.getRemoteDevice(addr);
+            try { adapter.cancelDiscovery(); } catch (Throwable ignored) { }
+
+            java.lang.reflect.Method rm = dev.getClass().getMethod("removeBond");
+            Object r = rm.invoke(dev);
+            boolean removed = (r instanceof Boolean) && ((Boolean) r).booleanValue();
+            log("removeBond(" + addr + ") = " + removed);
+            if (!removed) return "系统拒绝解绑（removeBond 返回 false）";
+
+            Thread.sleep(2000);
+            boolean bonding = dev.createBond();
+            log("createBond(" + addr + ") = " + bonding);
+            if (!bonding) return "解绑成功，但重新发起配对失败，请在系统蓝牙里手动点该设备配对";
+            return "ok";
+        } catch (Throwable t) {
+            log("repairBond 失败：" + t.getClass().getSimpleName() + " " + t.getMessage());
+            String m = t.getMessage();
+            return t.getClass().getSimpleName() + (m == null ? "" : "：" + m);
+        }
+    }
+
     /** 依次尝试各种建链方式；成功返回 socket，失败返回 null 并把异常记到 lastErr */
     private static Exception lastErr = null;
 

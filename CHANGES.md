@@ -67,3 +67,13 @@ if (type != "None" && !type.empty())
 - 主机日志：`MMDVM protocol version: 1, description: MMDVM_HS_Dual_Hat-v1.5.2 ... GitID #89daa20` → `is running` → `DMR, Logged into the master successfully` → `received network voice header from 4610604 to TG 46020`
 - BM 服务器：28 条列表正常，检测结果「在线 0/28，多数主机可达、少数超时」，与 PC 面板结论一致；点行填入把 ini 从 `43.129.83.124` 改到 `4602.master.brandmeister.network` 生效
 - 呼号库：下载完成「319240 条，6 MB」
+
+## 5. v1.6：一键重配蓝牙
+
+实测发现蓝牙连不上（`IOException read failed, socket might closed or timeout, read ret: -1`）不是代码问题：热点板断电重启后，手机里那条 BR/EDR 配对记录会失效，四种 RFCOMM 建链方式都会被板子直接关掉。手动到系统设置里「清除配对 + 重新配对（PIN 1234）」即恢复。
+
+为此加了一个按钮：
+
+- **重配蓝牙**（主界面第三行）：`HostCore.repairBond()` 用反射调 `BluetoothDevice.removeBond()` 解绑，2 秒后调公开 API `createBond()` 重新发起配对，系统弹 PIN 框输入即可
+- Android 12+ 的 `removeBond` 是隐藏 API，普通应用大概率被拒（SecurityException / 返回 false）；此时自动回落到打开系统蓝牙设置页，按提示手动清除再配对
+- 启动日志里一旦出现 `read failed`，状态栏会直接提示「配对可能失效 → 点重配蓝牙」，并在日志里追一行说明
