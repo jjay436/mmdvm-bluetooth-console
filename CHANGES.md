@@ -1,5 +1,38 @@
 # 改动清单
 
+## v1.4（2026-12-05）
+
+### 真机修复：手机端启动即退出
+
+Pixel 8 / Android 17 上点「启动主机」报 `MMDVMHost 进程已退出，exitCode=1`，日志只有：
+
+```
+M: Opening the MMDVM
+E: Cannot get the control attributes for /dev/pts/0
+```
+
+原因：`SerialController.cpp` 的 `setRaw()` 在 `assertRTS` 为真时对设备 `ioctl(TIOCMGET)` 读 RTS。App 传给 Host 的是 pty 虚拟串口，没有调制解调器控制线，ioctl 必然失败；原代码失败即 `close()` + `return false`，Host 直接退出。与蓝牙、权限、ABI 无关（该机为 arm64-v8a，二进制可正常执行）。
+
+修法（`source/MMDVM-Host-20200630/SerialController.cpp`，仅 POSIX 分支）：`TIOCMGET`/`TIOCMSET` 失败改为 `LogWarning(... ignoring)` 并继续，不再关串口。Windows 分支未动，PC 版 exe 行为不变。
+
+### 手机端 v1.4
+
+- MMDVMHost 从 `nativeLibraryDir` 直接执行（Android 10+ 对私有目录 exec 有 SELinux 限制），失败才回退复制
+- 启动打印环境自检：机型 / Android 版本 / ABI / nativeLibraryDir 可执行性 / 二进制大小
+- 原生库加载、pty 创建失败会打印具体原因；Host 退出打印 `exitCode`
+- 新增「复制日志」「清屏」按钮
+- 版本 1.4 / versionCode 4
+
+### 验收
+
+```
+W: Cannot get the control attributes for /dev/pts/0, ignoring
+I: MMDVM protocol version: 1, description: MMDVM_HS_Dual_Hat-v1.5.2 ... GitID #89daa20
+M: MMDVMHost-20200630 is running
+M: DMR, Logged into the master successfully
+```
+
+---
 ## v1.2（2026-12-05）
 
 ### PC 面板 `panel/`
