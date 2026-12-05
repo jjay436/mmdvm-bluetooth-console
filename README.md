@@ -75,3 +75,10 @@ cd panel
 ## 许可
 
 MMDVMHost 版权归 Jonathan Naylor G4KLX 及贡献者所有，GPLv2。本仓库的分支改动同样以 GPLv2 发布，完整源码见 `source/`。
+
+## 安卓端（可选）
+
+`android-app/` 里是一个 24 KB 的安卓小工具「MMDVM 蓝牙桥」：把手机蓝牙接上的热点板桥接成本地 TCP，供 BlueDV / DroidStar 等客户端使用，实现手机 + 热点板脱离电脑工作。
+
+- 安装包见 Releases 页
+- 源码：`android-app/MainActivity.java`（单文件，无第三方依赖）
