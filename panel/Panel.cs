@@ -1,0 +1,1209 @@
+using System;
+using System.Collections.Generic;
+using System.ComponentModel;
+using System.Diagnostics;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.IO;
+using System.Net;
+using System.Net.Sockets;
+using System.Text;
+using System.Text.RegularExpressions;
+using System.Windows.Forms;
+
+namespace MmDvmPanel
+{
+    static class Theme
+    {
+        public static readonly Color Bg = Color.FromArgb(13, 16, 21);
+        public static readonly Color Card = Color.FromArgb(22, 27, 34);
+        public static readonly Color CardAlt = Color.FromArgb(27, 33, 41);
+        public static readonly Color Border = Color.FromArgb(40, 48, 59);
+        public static readonly Color Text = Color.FromArgb(230, 237, 243);
+        public static readonly Color Muted = Color.FromArgb(139, 152, 168);
+        public static readonly Color Accent = Color.FromArgb(47, 129, 247);
+        public static readonly Color Green = Color.FromArgb(46, 160, 67);
+        public static readonly Color Red = Color.FromArgb(248, 81, 73);
+        public static readonly Color Amber = Color.FromArgb(210, 153, 34);
+
+        public static Font Ui(float size, FontStyle style = FontStyle.Regular)
+        {
+            return new Font("Microsoft YaHei UI", size, style, GraphicsUnit.Point);
+        }
+        public static Font Mono(float size)
+        {
+            return new Font("Consolas", size, FontStyle.Regular, GraphicsUnit.Point);
+        }
+    }
+
+    static class Program
+    {
+        [STAThread]
+        static void Main(string[] args)
+        {
+            Application.EnableVisualStyles();
+            Application.SetCompatibleTextRenderingDefault(false);
+            bool auto = false;
+            foreach (string a in args)
+                if (a == "--auto") auto = true;
+            Application.Run(new MainForm(auto));
+        }
+    }
+
+    class Card : Panel
+    {
+        public Card()
+        {
+            DoubleBuffered = true;
+            BackColor = Theme.Card;
+            Padding = new Padding(14, 12, 14, 12);
+        }
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            base.OnPaint(e);
+            using (var p = new Pen(Theme.Border))
+                e.Graphics.DrawRectangle(p, 0, 0, Width - 1, Height - 1);
+        }
+    }
+
+    class MainForm : Form
+    {
+        readonly string _baseDir;
+        readonly string _iniPath;
+        readonly bool _autoStart;
+
+        Process _proc;
+        bool _external = false;
+
+        // header
+        Label _lblSub;
+        ComboBox _cboPort;
+        Button _btnStartStop;
+        Label _lblStateChip;
+
+        // status cards
+        Label _vState, _vDevice, _vPort, _vMaster, _vMode, _vFreq, _vLast;
+        Panel _dotRx, _dotTx;
+
+        // dashboard
+        DataGridView _grid;
+        RichTextBox _log;
+        Panel _headBar, _navBar;
+        string _tailPath;
+        long _tailPos = -1;
+        CheckBox _chkScroll;
+        NavButton _navDash, _navCfg, _navCtl;
+        Panel _pageDash, _pageCfg, _pageCtl;
+
+        // config
+        TextBox _txtCall, _txtId, _txtPort, _txtTx, _txtRx, _txtAddr, _txtNetPort, _txtPass;
+        CheckBox _chkRemote;
+
+        IniFile _ini;
+
+        int _callCount = 0;
+        DateTime _lastCall = DateTime.MinValue;
+        System.Windows.Forms.Timer _tick;
+
+        public MainForm(bool autoStart)
+        {
+            _autoStart = autoStart;
+            _baseDir = ResolveBaseDir();
+            _iniPath = Path.Combine(_baseDir, "MMDVM.ini");
+            _ini = new IniFile(_iniPath);
+
+            Text = "MMDVM 控制台";
+            AutoScaleMode = AutoScaleMode.None;
+            StartPosition = FormStartPosition.CenterScreen;
+            ClientSize = new Size(1120, 700);
+            MinimumSize = new Size(1020, 640);
+            BackColor = Theme.Bg;
+            ForeColor = Theme.Text;
+            Font = Theme.Ui(9F);
+            DoubleBuffered = true;
+
+            BuildHeader();
+            BuildNav();
+            BuildDashboard();
+            BuildConfig();
+            BuildControl();
+
+            LoadConfigToUi();
+            RefreshPorts();
+            ShowPage(0);
+
+            _tick = new System.Windows.Forms.Timer { Interval = 1000 };
+            _tick.Tick += (s, e) => Tick();
+            _tick.Start();
+
+// 固定停靠顺序：页 -> 导航 -> 头部
+            Controls.SetChildIndex(_pageDash, 0);
+            Controls.SetChildIndex(_pageCfg, 1);
+            Controls.SetChildIndex(_pageCtl, 2);
+            Controls.SetChildIndex(_navBar, 3);
+            Controls.SetChildIndex(_headBar, 4);
+
+            DetectExternalInstance();
+
+            if (_autoStart && _proc == null && !_external)
+                StartHost();
+        }
+
+        static string ResolveBaseDir()
+        {
+            string dir = AppDomain.CurrentDomain.BaseDirectory.TrimEnd('\\');
+            if (File.Exists(Path.Combine(dir, "MMDVMHost.exe"))) return dir;
+            try
+            {
+                DirectoryInfo parent = Directory.GetParent(dir);
+                if (parent != null && File.Exists(Path.Combine(parent.FullName, "MMDVMHost.exe")))
+                    return parent.FullName;
+            }
+            catch { }
+            return dir;
+        }
+
+        // ---------- layout ----------
+        void BuildHeader()
+        {
+            _headBar = new Panel { Dock = DockStyle.Top, Height = 76, BackColor = Theme.Card, Size = new Size(ClientSize.Width, 76) };
+            var head = _headBar;
+            head.Paint += (s, e) =>
+            {
+                using (var p = new Pen(Theme.Border))
+                    e.Graphics.DrawLine(p, 0, head.Height - 1, head.Width, head.Height - 1);
+            };
+
+            var title = new Label
+            {
+                Text = "MMDVM 控制台",
+                Font = Theme.Ui(16F, FontStyle.Bold),
+                ForeColor = Theme.Text,
+                AutoSize = true,
+                Location = new Point(22, 14)
+            };
+            _lblSub = new Label
+            {
+                Text = "",
+                Font = Theme.Ui(8.5F),
+                ForeColor = Theme.Muted,
+                AutoSize = true,
+                Location = new Point(24, 46)
+            };
+            head.Controls.Add(title);
+            head.Controls.Add(_lblSub);
+
+            var lblPort = new Label
+            {
+                Text = "串口",
+                ForeColor = Theme.Muted,
+                AutoSize = true,
+                Location = new Point(head.Width - 470, 28)
+            };
+            lblPort.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+
+            _cboPort = new ComboBox
+            {
+                DropDownStyle = ComboBoxStyle.DropDownList,
+                FlatStyle = FlatStyle.Flat,
+                BackColor = Theme.CardAlt,
+                ForeColor = Theme.Text,
+                Width = 190,
+                Location = new Point(head.Width - 430, 24),
+                Anchor = AnchorStyles.Top | AnchorStyles.Right,
+                DrawMode = DrawMode.OwnerDrawFixed,
+                ItemHeight = 20
+            };
+            _cboPort.DrawItem += (s, e) =>
+            {
+                if (e.Index < 0) return;
+                bool sel = (e.State & DrawItemState.Selected) == DrawItemState.Selected;
+                using (var b = new SolidBrush(sel ? Color.FromArgb(35, 45, 58) : Theme.CardAlt))
+                    e.Graphics.FillRectangle(b, e.Bounds);
+                TextRenderer.DrawText(e.Graphics, _cboPort.Items[e.Index].ToString(),
+                    _cboPort.Font, e.Bounds, Theme.Text, TextFormatFlags.Left | TextFormatFlags.VerticalCenter);
+            };
+
+            var btnRefresh = Ui.Button("刷新", Theme.CardAlt, Theme.Text, 62, 32);
+            btnRefresh.Location = new Point(head.Width - 232, 23);
+            btnRefresh.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+            btnRefresh.Click += (s, e) => RefreshPorts();
+
+            _btnStartStop = Ui.Button("启动", Theme.Green, Color.White, 108, 34);
+            _btnStartStop.Location = new Point(head.Width - 160, 22);
+            _btnStartStop.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+            _btnStartStop.Font = Theme.Ui(9.5F, FontStyle.Bold);
+            _btnStartStop.Click += (s, e) => ToggleHost();
+
+            _lblStateChip = new Label
+            {
+                Text = "未启动",
+                AutoSize = false,
+                TextAlign = ContentAlignment.MiddleCenter,
+                Size = new Size(96, 26),
+                Location = new Point(head.Width - 160, 58),
+                Anchor = AnchorStyles.Top | AnchorStyles.Right,
+                ForeColor = Theme.Muted,
+                Font = Theme.Ui(8.5F)
+            };
+            _lblStateChip.Paint += (s, e) =>
+            {
+                var g = e.Graphics;
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                using (var b = new SolidBrush(Theme.CardAlt))
+                    g.FillRectangle(b, 0, 0, _lblStateChip.Width - 1, _lblStateChip.Height - 1);
+                using (var p = new Pen(Theme.Border))
+                    g.DrawRectangle(p, 0, 0, _lblStateChip.Width - 1, _lblStateChip.Height - 1);
+            };
+
+            head.Controls.Add(lblPort);
+            head.Controls.Add(_cboPort);
+            head.Controls.Add(btnRefresh);
+            head.Controls.Add(_btnStartStop);
+            head.Controls.Add(_lblStateChip);
+            Controls.Add(head);
+        }
+
+        void BuildNav()
+        {
+            _navBar = new Panel { Dock = DockStyle.Top, Height = 46, BackColor = Theme.Bg };
+            var nav = _navBar;
+            _navDash = new NavButton("仪表盘", 0) { Location = new Point(18, 8) };
+            _navCfg = new NavButton("配置", 1) { Location = new Point(122, 8) };
+            _navCtl = new NavButton("远程控制", 2) { Location = new Point(206, 8) };
+            foreach (var b in new[] { _navDash, _navCfg, _navCtl })
+            {
+                b.Click += (s, e) => ShowPage(((NavButton)s).Index);
+                nav.Controls.Add(b);
+            }
+            Controls.Add(nav);
+        }
+
+        void ShowPage(int index)
+        {
+            _pageDash.Visible = index == 0;
+            _pageCfg.Visible = index == 1;
+            _pageCtl.Visible = index == 2;
+            _navDash.Active = index == 0;
+            _navCfg.Active = index == 1;
+            _navCtl.Active = index == 2;
+        }
+
+        void BuildDashboard()
+        {
+            _pageDash = new Panel { Dock = DockStyle.Fill, BackColor = Theme.Bg, Padding = new Padding(16) };
+
+            var left = new Panel { Dock = DockStyle.Left, Width = 322, BackColor = Theme.Bg };
+
+            var c1 = new Card { Dock = DockStyle.Top, Height = 148 };
+            AddCardTitle(c1, "设备状态");
+            _vState = AddRow(c1, 40, "连接", "未启动", Theme.Muted);
+            _vDevice = AddRow(c1, 66, "设备", "—");
+            _vPort = AddRow(c1, 92, "串口", "—");
+            _vFreq = AddRow(c1, 118, "频率", "—");
+
+            var c2 = new Card { Dock = DockStyle.Top, Height = 118, Margin = new Padding(0, 10, 0, 0) };
+            AddCardTitle(c2, "网络");
+            _vMaster = AddRow(c2, 40, "主服务器", "—");
+            _vMode = AddRow(c2, 66, "当前模式", "DMR");
+            _vLast = AddRow(c2, 92, "最后通联", "—");
+
+            var c3 = new Card { Dock = DockStyle.Fill };
+            AddCardTitle(c3, "实时活动");
+            _dotRx = new Panel { Size = new Size(14, 14), Location = new Point(20, 46) };
+            _dotTx = new Panel { Size = new Size(14, 14), Location = new Point(20, 72) };
+            _dotRx.Paint += DotPaint;
+            _dotTx.Paint += DotPaint;
+            c3.Controls.Add(_dotRx);
+            c3.Controls.Add(_dotTx);
+            c3.Controls.Add(new Label { Text = "接收", ForeColor = Theme.Muted, AutoSize = true, Location = new Point(44, 44) });
+            c3.Controls.Add(new Label { Text = "发射", ForeColor = Theme.Muted, AutoSize = true, Location = new Point(44, 70) });
+            c3.Controls.Add(new Label
+            {
+                Text = "提示：界面通过读取程序输出实时刷新，\r\n关闭面板不影响设备运行。",
+                ForeColor = Theme.Muted,
+                Font = Theme.Ui(8F),
+                AutoSize = false,
+                Size = new Size(280, 40),
+                Location = new Point(18, 104)
+            });
+
+            left.Controls.Add(c3);
+            left.Controls.Add(c2);
+            left.Controls.Add(c1);
+            // dock order: fill first added last
+            c1.Dock = DockStyle.Top; c2.Dock = DockStyle.Top; c3.Dock = DockStyle.Fill;
+            left.Controls.SetChildIndex(c3, 0);
+            left.Controls.SetChildIndex(c2, 1);
+            left.Controls.SetChildIndex(c1, 2);
+
+            var right = new Panel { Dock = DockStyle.Fill, BackColor = Theme.Bg, Padding = new Padding(14, 0, 0, 0) };
+
+            var gridCard = new Card { Dock = DockStyle.Top, Height = 320 };
+            var gridTitle = new Label
+            {
+                Text = "通联记录",
+                Font = Theme.Ui(9.5F, FontStyle.Bold),
+                ForeColor = Theme.Text,
+                AutoSize = true,
+                Location = new Point(14, 10)
+            };
+            _grid = new DataGridView
+            {
+                Dock = DockStyle.Fill,
+                BackgroundColor = Theme.Card,
+                BorderStyle = BorderStyle.None,
+                GridColor = Theme.Border,
+                EnableHeadersVisualStyles = false,
+                RowHeadersVisible = false,
+                AllowUserToAddRows = false,
+                AllowUserToResizeRows = false,
+                ReadOnly = true,
+                SelectionMode = DataGridViewSelectionMode.FullRowSelect,
+                MultiSelect = false,
+                AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill,
+                ColumnHeadersHeight = 32,
+                RowTemplate = { Height = 28 },
+                Font = Theme.Ui(9F)
+            };
+            _grid.ColumnHeadersDefaultCellStyle.BackColor = Theme.CardAlt;
+            _grid.ColumnHeadersDefaultCellStyle.ForeColor = Theme.Muted;
+            _grid.ColumnHeadersDefaultCellStyle.SelectionBackColor = Theme.CardAlt;
+            _grid.ColumnHeadersDefaultCellStyle.Font = Theme.Ui(8.5F);
+            _grid.DefaultCellStyle.BackColor = Theme.Card;
+            _grid.DefaultCellStyle.ForeColor = Theme.Text;
+            _grid.DefaultCellStyle.SelectionBackColor = Color.FromArgb(35, 45, 58);
+            _grid.DefaultCellStyle.SelectionForeColor = Theme.Text;
+            _grid.Columns.Add("t", "时间");
+            _grid.Columns.Add("call", "呼号");
+            _grid.Columns.Add("tg", "目标");
+            _grid.Columns.Add("src", "来源");
+            _grid.Columns["t"].FillWeight = 18;
+            _grid.Columns["call"].FillWeight = 26;
+            _grid.Columns["tg"].FillWeight = 32;
+            _grid.Columns["src"].FillWeight = 24;
+            gridTitle.Dock = DockStyle.Left;
+            gridTitle.AutoSize = false;
+            gridTitle.Width = 220;
+            gridTitle.TextAlign = ContentAlignment.MiddleLeft;
+            var gridHead = new Panel { Dock = DockStyle.Top, Height = 34, BackColor = Theme.Card };
+            gridHead.Controls.Add(gridTitle);
+            gridCard.Padding = new Padding(12, 6, 12, 12);
+            gridCard.Controls.Add(_grid);
+            gridCard.Controls.Add(gridHead);
+
+            var logCard = new Card { Dock = DockStyle.Fill };
+            var logTitle = new Label
+            {
+                Text = "运行日志",
+                Font = Theme.Ui(9.5F, FontStyle.Bold),
+                ForeColor = Theme.Text,
+                AutoSize = true,
+                Location = new Point(14, 10)
+            };
+            var tools = new FlowLayoutPanel
+            {
+                Dock = DockStyle.Right,
+                FlowDirection = FlowDirection.RightToLeft,
+                WrapContents = false,
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                BackColor = Theme.Card,
+                Padding = new Padding(0, 6, 0, 0)
+            };
+            _chkScroll = new CheckBox
+            {
+                Text = "自动滚动",
+                Checked = true,
+                ForeColor = Theme.Muted,
+                AutoSize = true,
+                Margin = new Padding(8, 4, 0, 0)
+            };
+            var btnClear = Ui.Button("清空", Theme.CardAlt, Theme.Muted, 58, 26);
+            btnClear.Margin = new Padding(8, 0, 0, 0);
+            btnClear.Click += (s, e) => _log.Clear();
+            tools.Controls.Add(btnClear);
+            tools.Controls.Add(_chkScroll);
+
+            _log = new RichTextBox
+            {
+                Dock = DockStyle.Fill,
+                BackColor = Color.FromArgb(10, 13, 17),
+                ForeColor = Theme.Text,
+                BorderStyle = BorderStyle.None,
+                Font = Theme.Mono(9F),
+                ReadOnly = true,
+                DetectUrls = false,
+                ScrollBars = RichTextBoxScrollBars.Vertical
+            };
+            logTitle.Dock = DockStyle.Left;
+            logTitle.AutoSize = false;
+            logTitle.Width = 160;
+            logTitle.TextAlign = ContentAlignment.MiddleLeft;
+            var logHead = new Panel { Dock = DockStyle.Top, Height = 34, BackColor = Theme.Card };
+            logHead.Controls.Add(logTitle);
+            logHead.Controls.Add(tools);
+            logCard.Padding = new Padding(12, 6, 12, 12);
+            logCard.Controls.Add(_log);
+            logCard.Controls.Add(logHead);
+
+            right.Controls.Add(logCard);
+            right.Controls.Add(gridCard);
+            gridCard.Dock = DockStyle.Top;
+            logCard.Dock = DockStyle.Fill;
+            right.Controls.SetChildIndex(logCard, 0);
+            right.Controls.SetChildIndex(gridCard, 1);
+            ((Card)logCard).Padding = new Padding(12, 6, 12, 12);
+            gridCard.Margin = new Padding(0, 0, 0, 12);
+
+            _pageDash.Controls.Add(right);
+            _pageDash.Controls.Add(left);
+            Controls.Add(_pageDash);
+        }
+
+        void BuildConfig()
+        {
+            _pageCfg = new Panel { Dock = DockStyle.Fill, BackColor = Theme.Bg, Padding = new Padding(16), Visible = false };
+            var card = new Card { Dock = DockStyle.Fill };
+            AddCardTitle(card, "常用配置  ·  保存后重启生效");
+
+            int y = 42;
+            _txtCall = AddField(card, ref y, "呼号 Callsign", 120);
+            _txtId = AddField(card, ref y, "DMR ID", 160);
+            _txtPort = AddField(card, ref y, "串口 Port", 180);
+            _txtTx = AddField(card, ref y, "发射频率 MHz", 120);
+            _txtRx = AddField(card, ref y, "接收频率 MHz", 120);
+            _txtAddr = AddField(card, ref y, "DMR 主服务器", 220);
+            _txtNetPort = AddField(card, ref y, "主服务器端口", 120);
+            _txtPass = AddField(card, ref y, "主服务器密码", 160);
+
+            _chkRemote = new CheckBox
+            {
+                Text = "[Remote Control] 允许本机远程控制命令",
+                ForeColor = Theme.Text,
+                AutoSize = true,
+                Location = new Point(180, y + 4)
+            };
+            card.Controls.Add(_chkRemote);
+            y += 44;
+
+            var btnSave = Ui.Button("保存配置", Theme.Accent, Color.White, 108, 34);
+            btnSave.Location = new Point(178, y);
+            btnSave.Click += (s, e) => { if (SaveConfigFromUi()) Info("配置已保存（重启后生效）"); };
+
+            var btnSaveRun = Ui.Button("保存并重启", Theme.Green, Color.White, 118, 34);
+            btnSaveRun.Location = new Point(294, y);
+            btnSaveRun.Click += (s, e) =>
+            {
+                if (!SaveConfigFromUi()) return;
+                Info("配置已保存，正在重启程序…");
+                StopHost();
+                var t = new System.Windows.Forms.Timer { Interval = 1500 };
+                t.Tick += (ss, ee) => { t.Stop(); t.Dispose(); StartHost(); };
+                t.Start();
+            };
+
+            var btnOpen = Ui.Button("打开 MMDVM.ini", Theme.CardAlt, Theme.Text, 138, 34);
+            btnOpen.Location = new Point(420, y);
+            btnOpen.Click += (s, e) => OpenPath(_iniPath);
+
+            var btnLog = Ui.Button("打开日志目录", Theme.CardAlt, Theme.Text, 130, 34);
+            btnLog.Location = new Point(566, y);
+            btnLog.Click += (s, e) => OpenPath(_baseDir);
+
+            card.Controls.Add(btnSave);
+            card.Controls.Add(btnSaveRun);
+            card.Controls.Add(btnOpen);
+            card.Controls.Add(btnLog);
+
+            var hint = new Label
+            {
+                Text = "说明：串口号 10 及以上需要写成 \\\\.\\COM12 的形式，面板会自动补全。\r\n频率按 MHz 填写，例如 434.300。配置文件按 UTF-8 无 BOM 保存，避免程序读不到第一个段。",
+                ForeColor = Theme.Muted,
+                Font = Theme.Ui(8.5F),
+                AutoSize = false,
+                Size = new Size(760, 60),
+                Location = new Point(20, y + 48)
+            };
+            card.Controls.Add(hint);
+            card.Height = y + 130;
+
+            _pageCfg.Controls.Add(card);
+            Controls.Add(_pageCfg);
+        }
+
+        void BuildControl()
+        {
+            _pageCtl = new Panel { Dock = DockStyle.Fill, BackColor = Theme.Bg, Padding = new Padding(16), Visible = false };
+
+            var c1 = new Card { Dock = DockStyle.Top, Height = 150 };
+            AddCardTitle(c1, "工作模式");
+            var b1 = Ui.Button("切到 DMR", Theme.Accent, Color.White, 108, 34); b1.Location = new Point(18, 46);
+            var b2 = Ui.Button("切到 Idle", Theme.CardAlt, Theme.Text, 108, 34); b2.Location = new Point(136, 46);
+            var b3 = Ui.Button("锁定发射", Theme.CardAlt, Theme.Red, 108, 34); b3.Location = new Point(254, 46);
+            b1.Click += (s, e) => SendRemote("mode dmr");
+            b2.Click += (s, e) => SendRemote("mode idle");
+            b3.Click += (s, e) => SendRemote("mode lockout");
+            var lbl1 = new Label
+            {
+                Text = "通过 [Remote Control] 的 UDP 端口下发命令，需在配置中勾选启用并重启一次。",
+                ForeColor = Theme.Muted,
+                Font = Theme.Ui(8.5F),
+                AutoSize = false, Size = new Size(600, 22), Location = new Point(18, 100)
+            };
+            c1.Controls.Add(b1); c1.Controls.Add(b2); c1.Controls.Add(b3); c1.Controls.Add(lbl1);
+
+            var c2 = new Card { Dock = DockStyle.Top, Height = 130 };
+            AddCardTitle(c2, "模式开关");
+            var b4 = Ui.Button("启用 DMR", Theme.CardAlt, Theme.Green, 108, 34); b4.Location = new Point(18, 46);
+            var b5 = Ui.Button("禁用 DMR", Theme.CardAlt, Theme.Muted, 108, 34); b5.Location = new Point(136, 46);
+            b4.Click += (s, e) => SendRemote("enable dmr");
+            b5.Click += (s, e) => SendRemote("disable dmr");
+            c2.Controls.Add(b4); c2.Controls.Add(b5);
+
+            var c3 = new Card { Dock = DockStyle.Fill };
+            AddCardTitle(c3, "进程");
+            var b6 = Ui.Button("重启 MMDVMHost", Theme.Accent, Color.White, 150, 34); b6.Location = new Point(18, 46);
+            b6.Click += (s, e) =>
+            {
+                StopHost();
+                var t = new System.Windows.Forms.Timer { Interval = 1500 };
+                t.Tick += (ss, ee) => { t.Stop(); t.Dispose(); StartHost(); };
+                t.Start();
+            };
+            c3.Controls.Add(b6);
+
+            _pageCtl.Controls.Add(c3);
+            _pageCtl.Controls.Add(c2);
+            _pageCtl.Controls.Add(c1);
+            Controls.Add(_pageCtl);
+        }
+
+        // ---------- small builders ----------
+        static void AddCardTitle(Control card, string text)
+        {
+            card.Controls.Add(new Label
+            {
+                Text = text,
+                Font = Theme.Ui(9F, FontStyle.Bold),
+                ForeColor = Theme.Muted,
+                AutoSize = true,
+                Location = new Point(14, 10)
+            });
+        }
+
+        static Label AddRow(Control card, int y, string key, string val, Color? valColor = null)
+        {
+            card.Controls.Add(new Label
+            {
+                Text = key,
+                ForeColor = Theme.Muted,
+                Font = Theme.Ui(8.5F),
+                AutoSize = true,
+                Location = new Point(16, y + 3)
+            });
+            var v = new Label
+            {
+                Text = val,
+                ForeColor = valColor ?? Theme.Text,
+                Font = Theme.Ui(9F, FontStyle.Bold),
+                AutoSize = false,
+                Size = new Size(210, 22),
+                Location = new Point(96, y),
+                AutoEllipsis = true
+            };
+            card.Controls.Add(v);
+            return v;
+        }
+
+        TextBox AddField(Control card, ref int y, string label, int w)
+        {
+            card.Controls.Add(new Label
+            {
+                Text = label,
+                ForeColor = Theme.Muted,
+                AutoSize = false,
+                Size = new Size(164, 22),
+                TextAlign = ContentAlignment.MiddleRight,
+                Location = new Point(12, y + 4)
+            });
+            var tb = new TextBox
+            {
+                BackColor = Theme.CardAlt,
+                ForeColor = Theme.Text,
+                BorderStyle = BorderStyle.FixedSingle,
+                Font = Theme.Ui(9.5F),
+                Width = w,
+                Location = new Point(180, y)
+            };
+            card.Controls.Add(tb);
+            y += 38;
+            return tb;
+        }
+
+        void DotPaint(object sender, PaintEventArgs e)
+        {
+            var p = (Panel)sender;
+            bool on = p.Tag != null && (bool)p.Tag;
+            var g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            using (var b = new SolidBrush(on ? (p == _dotRx ? Theme.Green : Theme.Red) : Color.FromArgb(45, 53, 64)))
+                g.FillEllipse(b, 0, 0, p.Width - 1, p.Height - 1);
+        }
+
+        // ---------- config ----------
+        void LoadConfigToUi()
+        {
+            _txtCall.Text = _ini.Get("General", "Callsign");
+            _txtId.Text = _ini.Get("General", "Id");
+            _txtPort.Text = NormalizePort(_ini.Get("Modem", "Port"));
+            _txtTx.Text = HzToMhz(_ini.Get("Info", "TXFrequency"));
+            _txtRx.Text = HzToMhz(_ini.Get("Info", "RXFrequency"));
+            _txtAddr.Text = _ini.Get("DMR Network", "Address");
+            _txtNetPort.Text = _ini.Get("DMR Network", "Port");
+            _txtPass.Text = _ini.Get("DMR Network", "Password");
+            _chkRemote.Checked = _ini.Get("Remote Control", "Enable") == "1";
+
+            string call = _ini.Get("General", "Callsign");
+            string id = _ini.Get("General", "Id");
+            string hz = _ini.Get("Info", "TXFrequency");
+            string mhz = HzToMhz(hz);
+            _lblSub.Text = string.Format("{0} · {1} · TX {2} MHz · {3}",
+                call, id, mhz, _ini.Get("DMR Network", "Address"));
+            _vPort.Text = NormalizePort(_ini.Get("Modem", "Port"));
+            _vMaster.Text = _ini.Get("DMR Network", "Address");
+            string tx = HzToMhz(_ini.Get("Info", "TXFrequency"));
+            string rx = HzToMhz(_ini.Get("Info", "RXFrequency"));
+            _vFreq.Text = string.Format("{0} / {1} MHz", tx, rx);
+        }
+
+        static string HzToMhz(string hz)
+        {
+            long v;
+            if (long.TryParse(hz, out v) && v > 0)
+                return (v / 1000000.0).ToString("0.000");
+            return hz;
+        }
+
+        static string MhzToHz(string mhz)
+        {
+            double d;
+            if (double.TryParse(mhz, out d) && d > 0)
+                return ((long)Math.Round(d * 1000000.0)).ToString();
+            return mhz;
+        }
+
+        static string NormalizePort(string port)
+        {
+            if (string.IsNullOrWhiteSpace(port)) return port;
+            port = port.Trim();
+            if (port.StartsWith(@"\\.\")) return port;
+            int n;
+            if (int.TryParse(port, out n) && n >= 10) return @"\\.\" + port;
+            if (port.StartsWith("COM", StringComparison.OrdinalIgnoreCase) && !port.Contains(@"\"))
+            {
+                int cn;
+                if (int.TryParse(port.Substring(3), out cn) && cn >= 10) return @"\\.\" + port;
+            }
+            return port;
+        }
+
+        bool SaveConfigFromUi()
+        {
+            string call = _txtCall.Text.Trim().ToUpperInvariant();
+            if (call.Length < 3) { Warn("呼号至少 3 位"); return false; }
+            string id = _txtId.Text.Trim();
+            if (!Regex.IsMatch(id, @"^\d{6,9}$")) { Warn("DMR ID 应为 6-9 位数字"); return false; }
+            string port = NormalizePort(_txtPort.Text);
+            if (string.IsNullOrWhiteSpace(port)) { Warn("串口不能为空"); return false; }
+
+            _ini.Set("General", "Callsign", call);
+            _ini.Set("General", "Id", id);
+            _ini.Set("Modem", "Port", port);
+            _ini.Set("Info", "TXFrequency", MhzToHz(_txtTx.Text.Trim()));
+            _ini.Set("Info", "RXFrequency", MhzToHz(_txtRx.Text.Trim()));
+            _ini.Set("DMR Network", "Address", _txtAddr.Text.Trim());
+            _ini.Set("DMR Network", "Port", _txtNetPort.Text.Trim());
+            _ini.Set("DMR Network", "Password", _txtPass.Text.Trim());
+            _ini.Set("Remote Control", "Enable", _chkRemote.Checked ? "1" : "0");
+            _ini.Save();
+
+            _lblSub.Text = string.Format("{0} · {1} · TX {2} MHz · {3}",
+                call, id, _txtTx.Text.Trim(), _txtAddr.Text.Trim());
+            _vPort.Text = port;
+            _vMaster.Text = _txtAddr.Text.Trim();
+            _vFreq.Text = string.Format("{0} / {1} MHz", _txtTx.Text.Trim(), _txtRx.Text.Trim());
+            return true;
+        }
+
+        void RefreshPorts()
+        {
+            string cur = _cboPort.SelectedItem as string;
+            if (cur == null) cur = NormalizePort(_ini.Get("Modem", "Port"));
+            _cboPort.Items.Clear();
+            try
+            {
+                foreach (string p in SerialPortNames())
+                    _cboPort.Items.Add(p);
+            }
+            catch { }
+            if (_cboPort.Items.Count == 0) _cboPort.Items.Add(cmbFallback(cur));
+            int idx = _cboPort.Items.IndexOf(cur);
+            _cboPort.SelectedIndex = idx >= 0 ? idx : 0;
+            _cboPort.SelectedIndexChanged += (s, e) =>
+            {
+                if (_cboPort.SelectedItem != null)
+                    _txtPort.Text = NormalizePort(_cboPort.SelectedItem.ToString());
+            };
+        }
+
+        static string cmbFallback(string cur) { return string.IsNullOrEmpty(cur) ? @"\\.\COM12" : cur; }
+
+        static List<string> SerialPortNames()
+        {
+            var result = new List<string>();
+            using (var key = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(@"HARDWARE\DEVICEMAP\SERIALCOMM"))
+            {
+                if (key != null)
+                {
+                    foreach (string name in key.GetValueNames())
+                    {
+                        object v = key.GetValue(name);
+                        if (v != null)
+                        {
+                            string s = v.ToString();
+                            if (!result.Contains(NormalizePort(s))) result.Add(NormalizePort(s));
+                        }
+                    }
+                }
+            }
+            result.Sort();
+            return result;
+        }
+
+        // ---------- process ----------
+        void DetectExternalInstance()
+        {
+            Process[] all = Process.GetProcessesByName("MMDVMHost");
+            if (all.Length > 0)
+            {
+                _external = true;
+                SetState("外部实例在运行", Theme.Amber);
+                _btnStartStop.Text = "停止";
+                _btnStartStop.BackColor = Theme.Red;
+                Info("检测到已有 MMDVMHost 在运行（不是本面板启动的），面板无法读取它的输出。点击“停止”后可改为由面板托管。");
+            }
+        }
+
+        void ToggleHost()
+        {
+            if (_proc != null && !_proc.HasExited) { StopHost(); return; }
+            if (_external) { StopHost(); return; }
+            StartHost();
+        }
+
+        void StartHost()
+        {
+            string exe = Path.Combine(_baseDir, "MMDVMHost.exe");
+            if (!File.Exists(exe)) { Warn("找不到 MMDVMHost.exe：" + _baseDir); return; }
+
+            var psi = new ProcessStartInfo(exe)
+            {
+                WorkingDirectory = _baseDir,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                StandardOutputEncoding = Encoding.UTF8,
+                StandardErrorEncoding = Encoding.UTF8
+            };
+
+            try
+            {
+                _proc = new Process { StartInfo = psi, EnableRaisingEvents = true };
+                _proc.OutputDataReceived += (s, e) => { if (e.Data != null) Post(delegate { HandleLine(e.Data); }); };
+                _proc.ErrorDataReceived += (s, e) => { if (e.Data != null) Post(delegate { HandleLine("E: " + e.Data); }); };
+                _proc.Exited += (s, e) => Post(delegate
+                {
+                    _external = false;
+                    SetState("已停止", Theme.Muted);
+                    _btnStartStop.Text = "启动";
+                    _btnStartStop.BackColor = Theme.Green;
+                    _dotRx.Tag = false; _dotRx.Invalidate();
+                    _dotTx.Tag = false; _dotTx.Invalidate();
+                    Info("程序已退出");
+                });
+                _proc.Start();
+                _proc.BeginOutputReadLine();
+                _proc.BeginErrorReadLine();
+                SetState("启动中…", Theme.Amber);
+                _btnStartStop.Text = "停止";
+                _btnStartStop.BackColor = Theme.Red;
+                Info("已启动 MMDVMHost（串口 " + NormalizePort(_ini.Get("Modem", "Port")) + "）");
+            }
+            catch (Exception ex)
+            {
+                Warn("启动失败：" + ex.Message);
+            }
+        }
+
+        void StopHost()
+        {
+            try
+            {
+                if (_proc != null && !_proc.HasExited) { _proc.Kill(); _proc.WaitForExit(3000); }
+            }
+            catch { }
+            foreach (Process p in Process.GetProcessesByName("MMDVMHost"))
+            {
+                try { p.Kill(); } catch { }
+            }
+            _proc = null;
+            _external = false;
+            SetState("已停止", Theme.Muted);
+            _btnStartStop.Text = "启动";
+            _btnStartStop.BackColor = Theme.Green;
+        }
+
+        void Post(Action a)
+        {
+            if (IsDisposed) return;
+            try
+            {
+                if (InvokeRequired) BeginInvoke(a);
+                else a();
+            }
+            catch { }
+        }
+
+        // ---------- log handling ----------
+        static readonly Regex ReVoice = new Regex(@"received (network|RF) voice header from (\S+) to (.+)$", RegexOptions.Compiled);
+        static readonly Regex ReDevice = new Regex(@"MMDVM protocol version: \d+, description: (.+)$", RegexOptions.Compiled);
+        static readonly Regex ReAlias = new Regex(@"Talker Alias \(Data Format \d, Received (\d+)/(\d+) char\): '(.+)'", RegexOptions.Compiled);
+
+        void HandleLine(string line)
+        {
+            AppendLog(line);
+            string text = line;
+
+            if (text.Contains("is starting")) { SetState("启动中…", Theme.Amber); return; }
+            if (text.Contains("Opening the MMDVM")) { SetState("连接设备…", Theme.Amber); return; }
+
+            Match m = ReDevice.Match(text);
+            if (m.Success)
+            {
+                _vDevice.Text = m.Groups[1].Value.Trim();
+                SetState("设备已连接", Theme.Green);
+                return;
+            }
+
+            if (text.Contains("Logged into the master successfully"))
+            {
+                SetState("已登录主服务器", Theme.Green);
+                _vMode.Text = "DMR";
+                return;
+            }
+
+            if (text.Contains("Cannot open device"))
+            {
+                SetState("串口打不开", Theme.Red);
+                if (text.Contains("err=0005")) Warn("串口被占用：可能已有一个 MMDVMHost 在运行，或别的软件占着该口。");
+                else if (text.Contains("err=0002")) Warn("找不到该串口：确认蓝牙 SPP 已连接、盘符正确（COM10 以上要写 \\\\.\\COMxx）。");
+                return;
+            }
+
+            m = ReVoice.Match(text);
+            if (m.Success)
+            {
+                string src = m.Groups[1].Value == "network" ? "网络" : "射频";
+                string call = m.Groups[2].Value;
+                string target = m.Groups[3].Value.Trim();
+                AddCall(call, target, src);
+                _dotRx.Tag = true; _dotRx.Invalidate();
+                return;
+            }
+
+            m = ReAlias.Match(text);
+            if (m.Success)
+            {
+                // 更新最新一条的呼号别名
+                if (_grid.Rows.Count > 0)
+                    _grid.Rows[0].Cells["call"].Value = m.Groups[3].Value.Trim();
+            }
+        }
+
+        void AddCall(string call, string target, string src)
+        {
+            _callCount++;
+            _lastCall = DateTime.Now;
+            if (_grid.Rows.Count >= 200) _grid.Rows.RemoveAt(_grid.Rows.Count - 1);
+            _grid.Rows.Insert(0, DateTime.Now.ToString("HH:mm:ss"), call, target, src);
+            _vLast.Text = call;
+        }
+
+        void AppendLog(string line)
+        {
+            if (_log.Lines.Length > 3000) _log.Clear();
+            Color c = Theme.Text;
+            string t = line.Length > 1 ? line.Substring(0, 1) : "";
+            if (t == "E") c = Theme.Red;
+            else if (t == "W") c = Theme.Amber;
+            else if (t == "I") c = Color.FromArgb(125, 170, 220);
+            else if (t == "M") c = Theme.Text;
+
+            _log.SelectionStart = _log.TextLength;
+            _log.SelectionLength = 0;
+            _log.SelectionColor = c;
+            _log.AppendText(line + "\n");
+            if (_chkScroll.Checked) _log.ScrollToCaret();
+        }
+
+        void Tick()
+        {
+            if (_proc == null) TailExternalLog();
+            if (_lastCall != DateTime.MinValue)
+            {
+                int sec = (int)(DateTime.Now - _lastCall).TotalSeconds;
+                _vLast.Text = sec < 3 ? "刚刚" : (sec < 60 ? sec + " 秒前" : (sec / 60) + " 分钟前");
+                if (sec % 2 == 0)
+                {
+                    if (_dotRx.Tag != null && (bool)_dotRx.Tag) { _dotRx.Tag = false; _dotRx.Invalidate(); }
+                }
+            }
+            if (_proc != null && !_proc.HasExited && _lblStateChip.Text.StartsWith("启动中") && _proc.StartTime.AddSeconds(8) < DateTime.Now)
+                SetState("运行中", Theme.Green);
+        }
+
+        void TailExternalLog()
+        {
+            try
+            {
+                string path = Path.Combine(_baseDir, "MMDVM-" + DateTime.Now.ToString("yyyy-MM-dd") + ".log");
+                if (!File.Exists(path)) return;
+                if (path != _tailPath) { _tailPath = path; _tailPos = -1; }
+                using (var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+                {
+                    if (_tailPos < 0 || _tailPos > fs.Length) _tailPos = fs.Length;
+                    fs.Seek(_tailPos, SeekOrigin.Begin);
+                    using (var sr = new StreamReader(fs, Encoding.UTF8))
+                    {
+                        string line;
+                        while ((line = sr.ReadLine()) != null)
+                        {
+                            if (line.Trim().Length > 0) HandleLine(line);
+                        }
+                        _tailPos = fs.Position;
+                    }
+                }
+            }
+            catch { }
+        }
+
+        void SetState(string text, Color color)
+        {
+            _lblStateChip.Text = text;
+            _lblStateChip.ForeColor = color;
+            _vState.Text = text;
+            _vState.ForeColor = color;
+        }
+
+        void SendRemote(string cmd)
+        {
+            try
+            {
+                using (var udp = new UdpClient())
+                {
+                    byte[] data = Encoding.ASCII.GetBytes(cmd);
+                    udp.Send(data, data.Length, new IPEndPoint(IPAddress.Loopback, 7642));
+                }
+                Info("已发送控制命令：" + cmd);
+            }
+            catch (Exception ex)
+            {
+                Warn("发送失败：" + ex.Message);
+            }
+        }
+
+        void Info(string msg)
+        {
+            AppendLog("P: " + DateTime.Now.ToString("HH:mm:ss") + " [面板] " + msg);
+        }
+
+        void Warn(string msg)
+        {
+            AppendLog("W: " + DateTime.Now.ToString("HH:mm:ss") + " [面板] " + msg);
+            SetState(msg.Length > 12 ? msg.Substring(0, 12) : msg, Theme.Red);
+        }
+
+        static void OpenPath(string path)
+        {
+            try { Process.Start(new ProcessStartInfo(path) { UseShellExecute = true }); }
+            catch { }
+        }
+
+        protected override void OnFormClosing(FormClosingEventArgs e)
+        {
+            // 不杀子进程，允许面板关闭后设备继续运行
+            base.OnFormClosing(e);
+        }
+    }
+
+    class NavButton : Button
+    {
+        public int Index;
+        bool _active;
+        public bool Active
+        {
+            get { return _active; }
+            set { _active = value; Invalidate(); }
+        }
+
+        public NavButton(string text, int index)
+        {
+            Index = index;
+            Text = text;
+            Size = new Size(text.Length * 16 + 24, 32);
+            FlatStyle = FlatStyle.Flat;
+            FlatAppearance.BorderSize = 0;
+            ForeColor = Theme.Muted;
+            Font = Theme.Ui(9F);
+            BackColor = Theme.Bg;
+            Cursor = Cursors.Hand;
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer, true);
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            var g = e.Graphics;
+            g.Clear(Theme.Bg);
+            if (_active)
+            {
+                using (var b = new SolidBrush(Theme.Card))
+                    g.FillRectangle(b, 0, 0, Width, Height);
+                using (var p = new Pen(Theme.Accent, 2))
+                    g.DrawLine(p, 6, Height - 3, Width - 6, Height - 3);
+            }
+            TextRenderer.DrawText(g, Text, Font, ClientRectangle,
+                _active ? Theme.Text : Theme.Muted,
+                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+        }
+    }
+
+    static class Ui
+    {
+        public static Button Button(string text, Color bg, Color fg, int w, int h)
+        {
+            var b = new Button
+            {
+                Text = text,
+                BackColor = bg,
+                ForeColor = fg,
+                FlatStyle = FlatStyle.Flat,
+                Size = new Size(w, h),
+                Font = Theme.Ui(9F),
+                Cursor = Cursors.Hand,
+                TabStop = false
+            };
+            b.FlatAppearance.BorderSize = 0;
+            return b;
+        }
+    }
+
+    class IniFile
+    {
+        readonly List<string> _lines = new List<string>();
+        public string Path { get; private set; }
+
+        public IniFile(string path)
+        {
+            Path = path;
+            if (File.Exists(path))
+            {
+                string[] all = File.ReadAllLines(path, new UTF8Encoding(false));
+                _lines.AddRange(all);
+            }
+        }
+
+        static bool IsSection(string line, out string name)
+        {
+            name = null;
+            string s = line.Trim();
+            if (s.Length > 2 && s[0] == '[' && s[s.Length - 1] == ']')
+            {
+                name = s.Substring(1, s.Length - 2);
+                return true;
+            }
+            return false;
+        }
+
+        void Bounds(string section, out int start, out int end)
+        {
+            start = -1; end = _lines.Count;
+            string n;
+            for (int i = 0; i < _lines.Count; i++)
+            {
+                if (IsSection(_lines[i], out n) && string.Equals(n, section, StringComparison.OrdinalIgnoreCase))
+                {
+                    start = i;
+                    for (int j = i + 1; j < _lines.Count; j++)
+                    {
+                        string s2;
+                        if (IsSection(_lines[j], out s2)) { end = j; break; }
+                    }
+                    return;
+                }
+            }
+        }
+
+        public string Get(string section, string key, string def = "")
+        {
+            int start, end;
+            Bounds(section, out start, out end);
+            if (start < 0) return def;
+            for (int i = start + 1; i < end; i++)
+            {
+                string s = _lines[i];
+                int eq = s.IndexOf('=');
+                if (eq <= 0) continue;
+                if (string.Equals(s.Substring(0, eq).Trim(), key, StringComparison.OrdinalIgnoreCase))
+                    return s.Substring(eq + 1).Trim();
+            }
+            return def;
+        }
+
+        public void Set(string section, string key, string value)
+        {
+            int start, end;
+            Bounds(section, out start, out end);
+            if (start < 0)
+            {
+                _lines.Add("");
+                _lines.Add("[" + section + "]");
+                _lines.Add(key + "=" + value);
+                return;
+            }
+            int insertAt = end;
+            for (int i = start + 1; i < end; i++)
+            {
+                string s = _lines[i];
+                int eq = s.IndexOf('=');
+                if (eq <= 0) continue;
+                if (string.Equals(s.Substring(0, eq).Trim(), key, StringComparison.OrdinalIgnoreCase))
+                {
+                    _lines[i] = key + "=" + value;
+                    return;
+                }
+            }
+            // 插入到该段最后一个非空行之后
+            int last = start;
+            for (int i = start + 1; i < end; i++)
+                if (_lines[i].Trim().Length > 0) last = i;
+            _lines.Insert(last + 1, key + "=" + value);
+        }
+
+        public void Save()
+        {
+            File.WriteAllText(Path, string.Join("\r\n", _lines.ToArray()) + "\r\n", new UTF8Encoding(false));
+        }
+    }
+}

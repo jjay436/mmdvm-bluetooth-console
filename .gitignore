@@ -1,0 +1,23 @@
+# 编译产物
+source/**/x64/
+source/**/Debug/
+source/**/Release/
+source/**/obj/
+source/**/.vs/
+source/**/*.user
+source/**/*.suo
+source/**/GitVersion.h
+
+# 运行文件（含个人信息，不入库）
+MMDVM.ini
+MMDVM-*.log
+DMRIds.dat
+*.bak
+*.bak-*
+*.pdb
+
+# 临时
+*.tmp
+*.zip
+.DS_Store
+Thumbs.db
