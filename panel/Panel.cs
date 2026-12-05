@@ -1,14 +1,16 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.IO;
+using System.IO.Ports;
 using System.Net;
 using System.Net.Sockets;
 using System.Text;
 using System.Text.RegularExpressions;
+using System.Threading;
 using System.Windows.Forms;
 
 namespace MmDvmPanel
@@ -92,8 +94,17 @@ namespace MmDvmPanel
         string _tailPath;
         long _tailPos = -1;
         CheckBox _chkScroll;
-        NavButton _navDash, _navCfg, _navCtl;
-        Panel _pageDash, _pageCfg, _pageCtl;
+        NavButton _navDash, _navCfg, _navCtl, _navData;
+        Panel _pageDash, _pageCfg, _pageCtl, _pageData;
+
+        // 数据页：服务器列表 + BM 数据
+        DataGridView _gridSrv;
+        TextBox _txtSrvFilter;
+        CheckBox _chkOnlineOnly;
+        Button _btnOnline;
+        Label _lblSrvStatus, _lblIdsInfo, _lblDataStatus;
+        readonly List<SrvEntry> _servers = new List<SrvEntry>();
+        const int BmPort = 62031;
 
         // config
         TextBox _txtCall, _txtId, _txtPort, _txtTx, _txtRx, _txtAddr, _txtNetPort, _txtPass;
@@ -127,6 +138,7 @@ namespace MmDvmPanel
             BuildDashboard();
             BuildConfig();
             BuildControl();
+            BuildData();
 
             LoadConfigToUi();
             RefreshPorts();
@@ -140,8 +152,9 @@ namespace MmDvmPanel
             Controls.SetChildIndex(_pageDash, 0);
             Controls.SetChildIndex(_pageCfg, 1);
             Controls.SetChildIndex(_pageCtl, 2);
-            Controls.SetChildIndex(_navBar, 3);
-            Controls.SetChildIndex(_headBar, 4);
+            Controls.SetChildIndex(_pageData, 3);
+            Controls.SetChildIndex(_navBar, 4);
+            Controls.SetChildIndex(_headBar, 5);
 
             DetectExternalInstance();
 
@@ -271,7 +284,8 @@ namespace MmDvmPanel
             _navDash = new NavButton("仪表盘", 0) { Location = new Point(18, 8) };
             _navCfg = new NavButton("配置", 1) { Location = new Point(122, 8) };
             _navCtl = new NavButton("远程控制", 2) { Location = new Point(206, 8) };
-            foreach (var b in new[] { _navDash, _navCfg, _navCtl })
+            _navData = new NavButton("服务器与数据", 3) { Location = new Point(322, 8) };
+            foreach (var b in new[] { _navDash, _navCfg, _navCtl, _navData })
             {
                 b.Click += (s, e) => ShowPage(((NavButton)s).Index);
                 nav.Controls.Add(b);
@@ -284,9 +298,12 @@ namespace MmDvmPanel
             _pageDash.Visible = index == 0;
             _pageCfg.Visible = index == 1;
             _pageCtl.Visible = index == 2;
+            _pageData.Visible = index == 3;
             _navDash.Active = index == 0;
             _navCfg.Active = index == 1;
             _navCtl.Active = index == 2;
+            _navData.Active = index == 3;
+            if (index == 3) RefreshIdsInfo();
         }
 
         void BuildDashboard()
@@ -511,22 +528,29 @@ namespace MmDvmPanel
             btnLog.Location = new Point(566, y);
             btnLog.Click += (s, e) => OpenPath(_baseDir);
 
+            var btnAuto = Ui.Button("自动识别串口", Theme.CardAlt, Theme.Accent, 130, 34);
+            btnAuto.Location = new Point(706, y);
+            btnAuto.Click += (s, e) => AutoDetectSerial();
+
             card.Controls.Add(btnSave);
             card.Controls.Add(btnSaveRun);
             card.Controls.Add(btnOpen);
             card.Controls.Add(btnLog);
+            card.Controls.Add(btnAuto);
 
             var hint = new Label
             {
-                Text = "说明：串口号 10 及以上需要写成 \\\\.\\COM12 的形式，面板会自动补全。\r\n频率按 MHz 填写，例如 434.300。配置文件按 UTF-8 无 BOM 保存，避免程序读不到第一个段。",
+                Text = "说明：串口号 10 及以上需要写成 \\\\.\\COM12 的形式，面板会自动补全。\r\n" +
+                       "蓝牙重新配对后端口号会变，点「自动识别串口」会自动找到能应答 MMDVM 的那个口。\r\n" +
+                       "频率按 MHz 填写，例如 434.300。配置文件按 UTF-8 无 BOM 保存，避免程序读不到第一个段。",
                 ForeColor = Theme.Muted,
                 Font = Theme.Ui(8.5F),
                 AutoSize = false,
-                Size = new Size(760, 60),
+                Size = new Size(820, 76),
                 Location = new Point(20, y + 48)
             };
             card.Controls.Add(hint);
-            card.Height = y + 130;
+            card.Height = y + 146;
 
             _pageCfg.Controls.Add(card);
             Controls.Add(_pageCfg);
@@ -577,6 +601,561 @@ namespace MmDvmPanel
             _pageCtl.Controls.Add(c2);
             _pageCtl.Controls.Add(c1);
             Controls.Add(_pageCtl);
+        }
+
+        // ---------- 服务器与数据页 ----------
+
+        string ServerFile { get { return Path.Combine(_baseDir, "servers.csv"); } }
+        string IdsFile { get { return Path.Combine(_baseDir, "DMRIds.dat"); } }
+
+        void BuildData()
+        {
+            _pageData = new Panel { Dock = DockStyle.Fill, BackColor = Theme.Bg, Padding = new Padding(16), Visible = false };
+
+            var cardSrv = new Card { Dock = DockStyle.Top, Height = 340 };
+            AddCardTitle(cardSrv, "DMR 服务器　·　先筛选，再双击或点「填入配置」");
+
+            var lblFilter = new Label { Text = "筛选", ForeColor = Theme.Muted, AutoSize = true, Location = new Point(16, 42) };
+            _txtSrvFilter = new TextBox
+            {
+                BackColor = Theme.CardAlt,
+                ForeColor = Theme.Text,
+                BorderStyle = BorderStyle.FixedSingle,
+                Font = Theme.Ui(9.5F),
+                Width = 200,
+                Location = new Point(56, 38)
+            };
+            _txtSrvFilter.TextChanged += (s, e) => RefreshSrvGrid();
+
+            _chkOnlineOnly = new CheckBox
+            {
+                Text = "只看在线",
+                ForeColor = Theme.Muted,
+                AutoSize = true,
+                Location = new Point(268, 41)
+            };
+            _chkOnlineOnly.CheckedChanged += (s, e) => RefreshSrvGrid();
+
+            _btnOnline = Ui.Button("检测在线", Theme.CardAlt, Theme.Text, 92, 28);
+            _btnOnline.Location = new Point(370, 37);
+            _btnOnline.Click += (s, e) => CheckServersOnline();
+
+            var btnUse = Ui.Button("填入配置", Theme.Accent, Color.White, 92, 28);
+            btnUse.Location = new Point(470, 37);
+            btnUse.Click += (s, e) => ApplySelectedServer();
+
+            var btnOpenSrv = Ui.Button("打开列表", Theme.CardAlt, Theme.Text, 92, 28);
+            btnOpenSrv.Location = new Point(570, 37);
+            btnOpenSrv.Click += (s, e) => { if (File.Exists(ServerFile)) OpenPath(ServerFile); else { LoadServers(); OpenPath(ServerFile); } };
+
+            var btnReset = Ui.Button("恢复默认", Theme.CardAlt, Theme.Muted, 92, 28);
+            btnReset.Location = new Point(670, 37);
+            btnReset.Click += (s, e) =>
+            {
+                _servers.Clear();
+                _servers.AddRange(DefaultServers());
+                SaveServers();
+                RefreshSrvGrid();
+                Info("服务器列表已恢复默认 " + _servers.Count + " 条");
+            };
+
+            _lblSrvStatus = new Label
+            {
+                Text = "",
+                ForeColor = Theme.Muted,
+                Font = Theme.Ui(8.5F),
+                AutoSize = true,
+                Location = new Point(772, 43)
+            };
+
+            _gridSrv = new DataGridView
+            {
+                BackgroundColor = Theme.Card,
+                BorderStyle = BorderStyle.None,
+                GridColor = Theme.Border,
+                EnableHeadersVisualStyles = false,
+                RowHeadersVisible = false,
+                AllowUserToAddRows = false,
+                AllowUserToResizeRows = false,
+                ReadOnly = true,
+                SelectionMode = DataGridViewSelectionMode.FullRowSelect,
+                MultiSelect = false,
+                AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill,
+                ColumnHeadersHeight = 30,
+                RowTemplate = { Height = 26 },
+                Font = Theme.Ui(9F),
+                Location = new Point(14, 72),
+                Size = new Size(cardSrv.Width - 28, cardSrv.Height - 86),
+                Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right | AnchorStyles.Bottom
+            };
+            _gridSrv.ColumnHeadersDefaultCellStyle.BackColor = Theme.CardAlt;
+            _gridSrv.ColumnHeadersDefaultCellStyle.ForeColor = Theme.Muted;
+            _gridSrv.ColumnHeadersDefaultCellStyle.Font = Theme.Ui(8.5F);
+            _gridSrv.DefaultCellStyle.BackColor = Theme.Card;
+            _gridSrv.DefaultCellStyle.ForeColor = Theme.Text;
+            _gridSrv.DefaultCellStyle.SelectionBackColor = Color.FromArgb(35, 45, 58);
+            _gridSrv.DefaultCellStyle.SelectionForeColor = Theme.Text;
+            _gridSrv.Columns.Add("name", "服务器");
+            _gridSrv.Columns.Add("host", "地址");
+            _gridSrv.Columns.Add("port", "端口");
+            _gridSrv.Columns.Add("region", "区域");
+            _gridSrv.Columns.Add("state", "在线");
+            _gridSrv.Columns["port"].FillWeight = 30;
+            _gridSrv.Columns["state"].FillWeight = 34;
+            _gridSrv.CellDoubleClick += (s, e) => { if (e.RowIndex >= 0) ApplySelectedServer(); };
+            cardSrv.Resize += (s, e) => _gridSrv.Size = new Size(cardSrv.Width - 28, cardSrv.Height - 86);
+
+            cardSrv.Controls.Add(lblFilter);
+            cardSrv.Controls.Add(_txtSrvFilter);
+            cardSrv.Controls.Add(_chkOnlineOnly);
+            cardSrv.Controls.Add(_btnOnline);
+            cardSrv.Controls.Add(btnUse);
+            cardSrv.Controls.Add(btnOpenSrv);
+            cardSrv.Controls.Add(btnReset);
+            cardSrv.Controls.Add(_lblSrvStatus);
+            cardSrv.Controls.Add(_gridSrv);
+
+            var cardData = new Card { Dock = DockStyle.Top, Height = 152, Margin = new Padding(0, 10, 0, 0) };
+            AddCardTitle(cardData, "BM 数据　·　呼号库决定通联记录里显示呼号还是纯数字");
+
+            _lblIdsInfo = new Label
+            {
+                Text = "",
+                ForeColor = Theme.Text,
+                Font = Theme.Ui(9F),
+                AutoSize = false,
+                Size = new Size(760, 22),
+                Location = new Point(16, 42)
+            };
+            var btnIds = Ui.Button("下载更新呼号库", Theme.Green, Color.White, 138, 30);
+            btnIds.Location = new Point(16, 74);
+            btnIds.Click += (s, e) => UpdateDmrIds();
+
+            var btnOpenData = Ui.Button("打开数据目录", Theme.CardAlt, Theme.Text, 118, 30);
+            btnOpenData.Location = new Point(164, 74);
+            btnOpenData.Click += (s, e) => OpenPath(_baseDir);
+
+            _lblDataStatus = new Label
+            {
+                Text = "来源：database.radioid.net/static/user.csv",
+                ForeColor = Theme.Muted,
+                Font = Theme.Ui(8.5F),
+                AutoSize = true,
+                Location = new Point(296, 81)
+            };
+
+            cardData.Controls.Add(_lblIdsInfo);
+            cardData.Controls.Add(btnIds);
+            cardData.Controls.Add(btnOpenData);
+            cardData.Controls.Add(_lblDataStatus);
+
+            var cardTip = new Card { Dock = DockStyle.Fill };
+            AddCardTitle(cardTip, "说明");
+            cardTip.Controls.Add(new Label
+            {
+                Text = "· 列表存在程序目录的 servers.csv，可用记事本改；点「恢复默认」可还原成内置列表。\r\n" +
+                       "· 「检测在线」对每个地址做一次 TCP 62031 探测，单个超时 2.5 秒。\r\n" +
+                       "· 显示「主机可达」表示域名能解析但这台机器的网络连不上 62031，多为运营商或防火墙拦截。\r\n" +
+                       "· BM 主服务器对同一 IP 有连接数限制，探测失败不代表服务器不能用，以日志 Logged into the master 为准。\r\n" +
+                       "· 双击某行即把地址端口填进配置页，去「配置」点保存后生效；呼号库更新后需重启主机。",
+                ForeColor = Theme.Muted,
+                Font = Theme.Ui(8.5F),
+                AutoSize = false,
+                Size = new Size(820, 110),
+                Location = new Point(16, 40)
+            });
+
+            _pageData.Controls.Add(cardTip);
+            _pageData.Controls.Add(cardData);
+            _pageData.Controls.Add(cardSrv);
+            _pageData.Controls.SetChildIndex(cardTip, 0);
+            _pageData.Controls.SetChildIndex(cardData, 1);
+            _pageData.Controls.SetChildIndex(cardSrv, 2);
+            Controls.Add(_pageData);
+
+            LoadServers();
+        }
+
+        // ----- 服务器列表 -----
+
+        static IEnumerable<SrvEntry> DefaultServers()
+        {
+            var list = new List<SrvEntry>();
+            Action<int, string> add = (id, region) =>
+                list.Add(new SrvEntry
+                {
+                    Id = id.ToString(),
+                    Region = region,
+                    Port = BmPort,
+                    Host = id + ".master.brandmeister.network"
+                });
+            add(4602, "中国");
+            add(4501, "韩国");
+            add(5151, "菲律宾");
+            add(5021, "马来西亚");
+            add(5051, "澳大利亚");
+            add(3102, "美国");
+            add(3103, "美国");
+            add(3104, "美国");
+            add(2341, "英国");
+            add(2621, "德国");
+            add(2622, "德国");
+            add(2041, "荷兰");
+            add(2081, "法国");
+            add(2082, "法国");
+            add(2141, "西班牙");
+            add(2222, "意大利");
+            add(2282, "瑞士");
+            add(2302, "捷克");
+            add(2402, "瑞典");
+            add(2421, "挪威");
+            add(2441, "芬兰");
+            add(2501, "俄罗斯");
+            add(2502, "俄罗斯");
+            add(2503, "俄罗斯");
+            add(2602, "波兰");
+            add(2681, "葡萄牙");
+            add(2682, "葡萄牙");
+            add(2721, "爱尔兰");
+            return list;
+        }
+
+        void LoadServers()
+        {
+            _servers.Clear();
+            try
+            {
+                if (File.Exists(ServerFile))
+                {
+                    foreach (string raw in File.ReadAllLines(ServerFile, new UTF8Encoding(false)))
+                    {
+                        string line = raw.Trim();
+                        if (line.Length == 0 || line.StartsWith("#")) continue;
+                        string[] p = line.Split(',');
+                        if (p.Length < 4) continue;
+                        if (p[0].Equals("id", StringComparison.OrdinalIgnoreCase)) continue;
+                        var s = new SrvEntry { Id = p[0].Trim(), Region = p[1].Trim() };
+                        int port;
+                        s.Port = int.TryParse(p[2].Trim(), out port) ? port : BmPort;
+                        s.Host = p[3].Trim();
+                        if (s.Host.Length > 0) _servers.Add(s);
+                    }
+                }
+            }
+            catch { }
+
+            if (_servers.Count == 0)
+            {
+                _servers.AddRange(DefaultServers());
+                SaveServers();
+            }
+            RefreshSrvGrid();
+        }
+
+        void SaveServers()
+        {
+            try
+            {
+                var sb = new StringBuilder();
+                sb.AppendLine("id,region,port,host");
+                foreach (var s in _servers)
+                    sb.AppendLine(string.Format("{0},{1},{2},{3}", s.Id, s.Region, s.Port, s.Host));
+                File.WriteAllText(ServerFile, sb.ToString(), new UTF8Encoding(false));
+            }
+            catch (Exception ex) { Warn("保存服务器列表失败：" + ex.Message); }
+        }
+
+        void RefreshSrvGrid()
+        {
+            if (_gridSrv == null) return;
+            string kw = _txtSrvFilter == null ? "" : _txtSrvFilter.Text.Trim().ToLowerInvariant();
+            bool onlineOnly = _chkOnlineOnly != null && _chkOnlineOnly.Checked;
+
+            _gridSrv.Rows.Clear();
+            int shown = 0;
+            foreach (var s in _servers)
+            {
+                if (onlineOnly && s.State != "在线") continue;
+                if (kw.Length > 0)
+                {
+                    string hay = (s.Name + " " + s.Host + " " + s.Region + " " + s.Id).ToLowerInvariant();
+                    if (!hay.Contains(kw)) continue;
+                }
+                int i = _gridSrv.Rows.Add(s.Name, s.Host, s.Port, s.Region, s.State);
+                _gridSrv.Rows[i].Tag = s;
+                if (s.State == "在线") _gridSrv.Rows[i].Cells["state"].Style.ForeColor = Theme.Green;
+                else if (s.State == "主机可达") _gridSrv.Rows[i].Cells["state"].Style.ForeColor = Color.FromArgb(230, 170, 80);
+                else if (s.State == "离线" || s.State == "超时") _gridSrv.Rows[i].Cells["state"].Style.ForeColor = Theme.Red;
+                shown++;
+            }
+            if (_lblSrvStatus != null)
+                _lblSrvStatus.Text = string.Format("共 {0} 条，显示 {1} 条", _servers.Count, shown);
+        }
+
+        void ApplySelectedServer()
+        {
+            if (_gridSrv.CurrentRow == null || _gridSrv.CurrentRow.Tag == null)
+            {
+                Warn("先选中一行服务器");
+                return;
+            }
+            var s = (SrvEntry)_gridSrv.CurrentRow.Tag;
+            _txtAddr.Text = s.Host;
+            _txtNetPort.Text = s.Port.ToString();
+            _vMaster.Text = s.Host;
+            Info(string.Format("已填入 {0} {1}:{2}，到「配置」点保存后生效", s.Name, s.Host, s.Port));
+        }
+
+        static bool PortOpen(string host, int port, int timeoutMs)
+        {
+            try
+            {
+                using (var c = new TcpClient())
+                {
+                    IAsyncResult ar = c.BeginConnect(host, port, null, null);
+                    if (!ar.AsyncWaitHandle.WaitOne(timeoutMs, false)) return false;
+                    c.EndConnect(ar);
+                    return c.Connected;
+                }
+            }
+            catch { return false; }
+        }
+
+        // ----- 串口自动识别（按蓝牙设备名匹配，不占用端口） -----
+
+        void AutoDetectSerial()
+        {
+            _txtPort.Enabled = false;
+            Info("正在识别串口…");
+            var th = new Thread(delegate ()
+            {
+                string hitName = null;
+                var ports = FindMmdvmPorts(out hitName);
+                Post(delegate
+                {
+                    _txtPort.Enabled = true;
+                    if (ports.Count == 0)
+                    {
+                        Warn("没找到蓝牙串口：确认 MMDVM 已在系统蓝牙里配对过");
+                        return;
+                    }
+                    _txtPort.Text = NormalizePort(ports[0]);
+                    if (hitName != null)
+                        Info(string.Format("匹配到蓝牙设备 {0}，串口 {1}", hitName, ports[0]));
+                    else
+                        Info(string.Format("未匹配到 MMDVM 设备名，取第一个蓝牙串口 {0}", ports[0]));
+                    if (ports.Count > 1) Info("其它蓝牙串口：" + string.Join("、", ports.ToArray()));
+                    Info("已填入串口，点「保存配置」后生效");
+                });
+            });
+            th.IsBackground = true;
+            th.Start();
+        }
+
+        // 从注册表找蓝牙 SPP 串口，MMDVM 设备的排最前
+        static List<string> FindMmdvmPorts(out string hitName)
+        {
+            hitName = null;
+            var mmdvmPorts = new List<string>();
+            var otherPorts = new List<string>();
+            var macs = new List<string>();
+            try
+            {
+                using (var root = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Enum\BTHENUM"))
+                {
+                    if (root == null) { return mmdvmPorts; }
+
+                    // 1) 哪些蓝牙设备名里带 MMDVM
+                    foreach (var dk in root.GetSubKeyNames())
+                    {
+                        if (!dk.StartsWith("DEV_", StringComparison.OrdinalIgnoreCase)) continue;
+                        string mac = dk.Substring(4);
+                        string name = "";
+                        using (var d = root.OpenSubKey(dk))
+                        {
+                            if (d == null) continue;
+                            foreach (var ik in d.GetSubKeyNames())
+                            {
+                                using (var inst = d.OpenSubKey(ik))
+                                {
+                                    if (inst == null) continue;
+                                    var fn = inst.GetValue("FriendlyName") as string;
+                                    if (!string.IsNullOrEmpty(fn)) { name = fn; break; }
+                                }
+                            }
+                        }
+                        if (name.IndexOf("MMDVM", StringComparison.OrdinalIgnoreCase) >= 0)
+                        {
+                            macs.Add(mac);
+                            if (hitName == null) hitName = name;
+                        }
+                    }
+
+                    // 2) SPP 服务键下的 PortName
+                    foreach (var sk in root.GetSubKeyNames())
+                    {
+                        if (!sk.StartsWith("{00001101", StringComparison.OrdinalIgnoreCase)) continue;
+                        using (var s = root.OpenSubKey(sk))
+                        {
+                            if (s == null) continue;
+                            foreach (var ik in s.GetSubKeyNames())
+                            {
+                                string port = null;
+                                using (var inst = s.OpenSubKey(ik))
+                                {
+                                    if (inst == null) continue;
+                                    using (var dp = inst.OpenSubKey("Device Parameters"))
+                                    {
+                                        if (dp != null) port = dp.GetValue("PortName") as string;
+                                    }
+                                }
+                                if (string.IsNullOrEmpty(port)) continue;
+                                bool isMmdvm = false;
+                                foreach (var m in macs)
+                                {
+                                    if (ik.IndexOf(m, StringComparison.OrdinalIgnoreCase) >= 0) { isMmdvm = true; break; }
+                                }
+                                if (isMmdvm) { if (!mmdvmPorts.Contains(port)) mmdvmPorts.Add(port); }
+                                else if (!otherPorts.Contains(port)) otherPorts.Add(port);
+                            }
+                        }
+                    }
+                }
+            }
+            catch { }
+
+            foreach (var p in otherPorts) if (!mmdvmPorts.Contains(p)) mmdvmPorts.Add(p);
+            return mmdvmPorts;
+        }
+
+        void CheckServersOnline()
+        {
+            if (_servers.Count == 0) { Warn("服务器列表是空的"); return; }
+            _btnOnline.Enabled = false;
+            _lblSrvStatus.Text = "检测中…";
+            var snapshot = new List<SrvEntry>(_servers);
+
+            var th = new Thread(delegate ()
+            {
+                int done = 0;
+                System.Threading.Tasks.Parallel.ForEach(snapshot,
+                    new System.Threading.Tasks.ParallelOptions { MaxDegreeOfParallelism = 8 },
+                    delegate (SrvEntry s)
+                    {
+                        string st;
+                        try
+                        {
+                            bool dnsOk = false;
+                            try { dnsOk = Dns.GetHostAddresses(s.Host).Length > 0; }
+                            catch { dnsOk = false; }
+
+                            if (!dnsOk) st = "离线";
+                            else if (PortOpen(s.Host, s.Port, 2500)) st = "在线";
+                            else if (PortOpen(s.Host, 443, 1500)) st = "主机可达";
+                            else st = "超时";
+                        }
+                        catch { st = "离线"; }
+                        s.State = st;
+                        int d = Interlocked.Increment(ref done);
+                        Post(delegate
+                        {
+                            RefreshSrvGrid();
+                            _lblSrvStatus.Text = string.Format("检测中 {0}/{1}…", d, snapshot.Count);
+                        });
+                    });
+                Post(delegate
+                {
+                    _btnOnline.Enabled = true;
+                    RefreshSrvGrid();
+                    int ok = 0;
+                    foreach (var s in snapshot) if (s.State == "在线") ok++;
+                    Info(string.Format("服务器在线检测完成：{0}/{1} 可达", ok, snapshot.Count));
+                });
+            });
+            th.IsBackground = true;
+            th.Start();
+        }
+
+        // ----- BM 数据 -----
+
+        void RefreshIdsInfo()
+        {
+            if (_lblIdsInfo == null) return;
+            try
+            {
+                if (File.Exists(IdsFile))
+                {
+                    var fi = new FileInfo(IdsFile);
+                    _lblIdsInfo.Text = string.Format("当前呼号库：{0}  MB　最后更新 {1}",
+                        (fi.Length / 1024.0 / 1024.0).ToString("0.0"),
+                        fi.LastWriteTime.ToString("yyyy-MM-dd HH:mm"));
+                }
+                else _lblIdsInfo.Text = "当前没有 DMRIds.dat，通联记录只会显示数字 ID";
+            }
+            catch { }
+        }
+
+        void UpdateDmrIds()
+        {
+            const string url = "https://database.radioid.net/static/user.csv";
+            _lblDataStatus.Text = "正在下载…";
+            try { ServicePointManager.SecurityProtocol |= (SecurityProtocolType)3072; }
+            catch { }
+
+            var th = new Thread(delegate ()
+            {
+                string tmp = IdsFile + ".tmp";
+                int count = 0;
+                try
+                {
+                    var req = (HttpWebRequest)WebRequest.Create(url);
+                    req.UserAgent = "MMDVMConsole/1.0";
+                    req.Timeout = 120000;
+                    req.ReadWriteTimeout = 120000;
+                    using (var resp = req.GetResponse())
+                    using (var sr = new StreamReader(resp.GetResponseStream(), Encoding.UTF8))
+                    using (var sw = new StreamWriter(tmp, false, new UTF8Encoding(false)))
+                    {
+                        sw.Write("RADIO_ID,CALLSIGN,FIRST_NAME\r\n");
+                        string line;
+                        bool first = true;
+                        while ((line = sr.ReadLine()) != null)
+                        {
+                            if (first) { first = false; if (line.StartsWith("RADIO_ID")) continue; }
+                            string[] p = line.Split(',');
+                            if (p.Length < 2 || p[0].Length == 0 || p[1].Length == 0) continue;
+                            sw.Write(p[0]);
+                            sw.Write(',');
+                            sw.Write(p[1]);
+                            sw.Write(',');
+                            sw.Write(p.Length > 2 ? p[2] : "");
+                            sw.Write("\r\n");
+                            count++;
+                        }
+                    }
+
+                    if (File.Exists(IdsFile)) File.Delete(IdsFile);
+                    File.Move(tmp, IdsFile);
+
+                    Post(delegate
+                    {
+                        RefreshIdsInfo();
+                        _lblDataStatus.Text = string.Format("更新完成，共 {0} 条，重启主机后生效", count);
+                        Info(string.Format("呼号库已更新：{0} 条", count));
+                    });
+                }
+                catch (Exception ex)
+                {
+                    try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
+                    Post(delegate
+                    {
+                        _lblDataStatus.Text = "更新失败：" + ex.Message;
+                        Warn("呼号库更新失败：" + ex.Message);
+                    });
+                }
+            });
+            th.IsBackground = true;
+            th.Start();
         }
 
         // ---------- small builders ----------
@@ -1046,6 +1625,16 @@ namespace MmDvmPanel
             // 不杀子进程，允许面板关闭后设备继续运行
             base.OnFormClosing(e);
         }
+    }
+
+    class SrvEntry
+    {
+        public string Id = "";
+        public string Host = "";
+        public string Region = "";
+        public int Port = 62031;
+        public string State = "—";
+        public string Name { get { return Id + " · " + Region; } }
     }
 
     class NavButton : Button
