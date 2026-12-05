@@ -434,11 +434,53 @@ public class MainActivity extends Activity implements HostCore.Sink {
 
     // ---------- 启动 ----------
 
+    /** 出厂 ini 已去掉呼号与密码，首次使用必须先填自己的参数 */
+    private boolean iniReady() {
+        String cs = "", id = "", pw = "";
+        try {
+            java.io.File f = iniFile();
+            if (f != null && f.exists()) {
+                List<String> lines = new ArrayList<String>();
+                java.io.BufferedReader r = new java.io.BufferedReader(
+                        new java.io.InputStreamReader(new java.io.FileInputStream(f), "UTF-8"));
+                String line;
+                while ((line = r.readLine()) != null) lines.add(line.trim());
+                r.close();
+                boolean inDmrNet = false;
+                for (String s : lines) {
+                    if (s.startsWith("[")) { inDmrNet = s.equalsIgnoreCase("[DMR Network]"); continue; }
+                    if (s.startsWith("Callsign=") && cs.isEmpty()) cs = s.substring(9).trim();
+                    if (s.startsWith("Id=") && id.isEmpty()) id = s.substring(3).trim();
+                    if (inDmrNet && s.startsWith("Password=")) pw = s.substring(9).trim();
+                }
+            }
+        } catch (Throwable ignored) { }
+
+        boolean badCs = cs.length() == 0 || "N0CALL".equalsIgnoreCase(cs);
+        boolean badId = id.length() == 0 || "0".equals(id) || "1234567".equals(id);
+        boolean badPw = pw.length() == 0;
+        if (!badCs && !badId && !badPw) return true;
+
+        String miss = (badCs ? "呼号 " : "") + (badId ? "DMR ID " : "") + (badPw ? "服务器密码 " : "");
+        setStatus("还没填自己的参数：" + miss, "#FFB74D");
+        new AlertDialog.Builder(this)
+                .setTitle("先填自己的参数")
+                .setMessage("这个版本不再自带任何呼号、ID 和 Brandmeister 密码。\n\n缺少：" + miss
+                        + "\n\n点「去配置」填写后保存，再点「启动主机」。")
+                .setPositiveButton("去配置", new DialogInterface.OnClickListener() {
+                    public void onClick(DialogInterface d, int w) { editConfig(); }
+                })
+                .setNegativeButton("取消", null)
+                .show();
+        return false;
+    }
+
     private void doStart() {
         if (HostCore.isRunning()) {
             appendLog("已经在运行了");
             return;
         }
+        if (!iniReady()) return;
         int mode = spMode.getSelectedItemPosition();
         int idx = spDevice.getSelectedItemPosition();
         if (idx < 0 || idx >= deviceKeys.size()) {

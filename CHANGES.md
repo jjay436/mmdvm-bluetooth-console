@@ -77,3 +77,13 @@ if (type != "None" && !type.empty())
 - **重配蓝牙**（主界面第三行）：`HostCore.repairBond()` 用反射调 `BluetoothDevice.removeBond()` 解绑，2 秒后调公开 API `createBond()` 重新发起配对，系统弹 PIN 框输入即可
 - Android 12+ 的 `removeBond` 是隐藏 API，普通应用大概率被拒（SecurityException / 返回 false）；此时自动回落到打开系统蓝牙设置页，按提示手动清除再配对
 - 启动日志里一旦出现 `read failed`，状态栏会直接提示「配对可能失效 → 点重配蓝牙」，并在日志里追一行说明
+
+## 6. v1.7：去掉自带呼号与密码（重要）
+
+历史问题：v1.1 ～ v1.6 的 APK 里打包的 `assets/MMDVM.ini` 带着真实呼号、DMR ID 和 Brandmeister 密码，随 Release 公开下载过。v1.7 起全部清除：
+
+- `assets/MMDVM.ini` 改为占位值：`Callsign=N0CALL`、`Id=1234567`、`Password=`，服务器地址用公共的 `4602.master.brandmeister.network`
+- 新增启动校验 `iniReady()`：呼号 / DMR ID / 密码任一为占位值或空时，不启动主机，直接弹「先填自己的参数 → 去配置」
+- v1.1 ～ v1.6 的 Release 与 tag 已全部删除（GitHub 上不再提供下载）
+
+**仍然要做的事**：旧 APK 已经被下载过，密码视为已泄漏，请到 Brandmeister 自助页 (https://brandmeister.network) 修改该热点的密码。git 历史里仍留有旧 ini 内容，如需要可做历史重写。
