@@ -95,11 +95,13 @@ namespace MmDvmPanel
         // dashboard
         DataGridView _grid;
         RichTextBox _log;
-        // 最近通联卡片（原日志位置）
+        // 最近通联卡片（左=上一条，右=最近）
         Label _rcCall, _rcId, _rcWhere, _rcPos, _rcMeta;
+        Label _rc2Call, _rc2Id, _rc2Where, _rc2Meta;
         RichTextBox _logWin;
         DateTime _rcAt = DateTime.MinValue;
         string _rcGps = "";
+        string _rcRaw = "";
         static Dictionary<string, string[]> _idsDetail;
         static bool _idsTried;
         Panel _headBar, _navBar;
@@ -111,7 +113,7 @@ namespace MmDvmPanel
         Label _lblUpd;
         string _pkgUrl = "";
         string _manVer = "";
-        const string AppVersion = "1.19";
+        const string AppVersion = "1.20";
         // 内置在 exe 里的主机程序与默认配置：首次运行自动释放，做到“下一个 exe 就能跑”
         const string ResHost = "MMDVMHost.exe";
         const string ResIni = "MMDVM.ini";
@@ -492,7 +494,7 @@ namespace MmDvmPanel
 
             var right = new Panel { Dock = DockStyle.Fill, BackColor = Theme.Bg, Padding = new Padding(14, 0, 0, 0) };
 
-            var gridCard = new Card { Dock = DockStyle.Top, Height = 300 };
+            var gridCard = new Card { Dock = DockStyle.Top, Height = 226 };
             var gridTitle = new Label
             {
                 Text = "通联记录",
@@ -546,10 +548,125 @@ namespace MmDvmPanel
             gridCard.Controls.Add(_grid);
             gridCard.Controls.Add(gridHead);
 
+            // ---------- 最近通联：左右两栏（左=上一条，右=最近），和手机端一致 ----------
+            var recentCard = new Card { Dock = DockStyle.Top, Height = 216 };
+            var recTitle = new Label
+            {
+                Text = "最近通联",
+                Font = Theme.Ui(9.5F, FontStyle.Bold),
+                ForeColor = Theme.Text,
+                AutoSize = false,
+                Dock = DockStyle.Left,
+                Width = 160,
+                TextAlign = ContentAlignment.MiddleLeft
+            };
+            var recHead = new Panel { Dock = DockStyle.Top, Height = 32, BackColor = Theme.Card };
+            recHead.Controls.Add(recTitle);
+
+            var rcPrev = new Panel { Location = new Point(16, 38), Size = new Size(352, 168), BackColor = Theme.Card };
+            var rcNow = new Panel { Location = new Point(392, 38), Size = new Size(700, 168), BackColor = Theme.Card, Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right };
+
+            var tagPrev = new Label
+            {
+                Text = "上一条", Font = Theme.Ui(8.5F), ForeColor = Theme.Muted,
+                AutoSize = false, Width = 200, Height = 18, Location = new Point(0, 0),
+                TextAlign = ContentAlignment.MiddleLeft
+            };
+            _rc2Call = new Label
+            {
+                Text = "—", Font = Theme.Ui(20F, FontStyle.Bold), ForeColor = Theme.Text,
+                AutoSize = false, Width = 340, Height = 34, Location = new Point(0, 18),
+                TextAlign = ContentAlignment.MiddleLeft
+            };
+            _rc2Id = new Label
+            {
+                Text = "DMR ID —", Font = Theme.Ui(10F), ForeColor = Color.FromArgb(79, 195, 247),
+                AutoSize = false, Width = 340, Height = 22, Location = new Point(2, 56),
+                TextAlign = ContentAlignment.MiddleLeft
+            };
+            _rc2Where = new Label
+            {
+                Text = "城市 —", Font = Theme.Ui(9.5F), ForeColor = Color.FromArgb(176, 190, 197),
+                AutoSize = false, Width = 344, Height = 38, Location = new Point(2, 80)
+            };
+            _rc2Meta = new Label
+            {
+                Text = "还没有上一条", Font = Theme.Ui(9F), ForeColor = Theme.Muted,
+                AutoSize = false, Width = 340, Height = 40, Location = new Point(2, 122)
+            };
+            rcPrev.Controls.Add(tagPrev);
+            rcPrev.Controls.Add(_rc2Call);
+            rcPrev.Controls.Add(_rc2Id);
+            rcPrev.Controls.Add(_rc2Where);
+            rcPrev.Controls.Add(_rc2Meta);
+
+            var rcDiv = new Panel
+            {
+                Location = new Point(376, 44), Size = new Size(1, 156),
+                BackColor = Color.FromArgb(44, 56, 70), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Bottom
+            };
+
+            var tagNow = new Label
+            {
+                Text = "最近", Font = Theme.Ui(8.5F), ForeColor = Color.FromArgb(79, 195, 247),
+                AutoSize = false, Width = 200, Height = 18, Location = new Point(0, 0),
+                TextAlign = ContentAlignment.MiddleLeft
+            };
+            _rcCall = new Label
+            {
+                Text = "—", Font = Theme.Ui(26F, FontStyle.Bold), ForeColor = Theme.Text,
+                AutoSize = false, Height = 42, Location = new Point(0, 16),
+                TextAlign = ContentAlignment.MiddleLeft
+            };
+            _rcId = new Label
+            {
+                Text = "DMR ID —", Font = Theme.Ui(11F), ForeColor = Color.FromArgb(79, 195, 247),
+                AutoSize = false, Height = 22, Location = new Point(2, 60),
+                TextAlign = ContentAlignment.MiddleLeft
+            };
+            _rcWhere = new Label
+            {
+                Text = "城市 —", Font = Theme.Ui(11F), ForeColor = Color.FromArgb(176, 190, 197),
+                AutoSize = false, Height = 38, Location = new Point(2, 84)
+            };
+            _rcPos = new Label
+            {
+                Text = "位置 —", Font = Theme.Ui(10F), ForeColor = Color.FromArgb(143, 163, 176),
+                AutoSize = false, Height = 22, Location = new Point(2, 122),
+                TextAlign = ContentAlignment.MiddleLeft
+            };
+            _rcMeta = new Label
+            {
+                Text = "等待接收…", Font = Theme.Ui(9F), ForeColor = Theme.Muted,
+                AutoSize = false, Height = 20, Location = new Point(2, 144),
+                TextAlign = ContentAlignment.MiddleLeft
+            };
+            rcNow.Controls.Add(tagNow);
+            rcNow.Controls.Add(_rcCall);
+            rcNow.Controls.Add(_rcId);
+            rcNow.Controls.Add(_rcWhere);
+            rcNow.Controls.Add(_rcPos);
+            rcNow.Controls.Add(_rcMeta);
+            rcNow.Resize += (s, e) =>
+            {
+                _rcCall.Width = rcNow.Width - 4;
+                _rcId.Width = rcNow.Width - 4;
+                _rcWhere.Width = rcNow.Width - 4;
+                _rcPos.Width = rcNow.Width - 4;
+                _rcMeta.Width = rcNow.Width - 4;
+            };
+
+            recentCard.Padding = new Padding(12, 6, 12, 12);
+            recentCard.Controls.Add(rcPrev);
+            recentCard.Controls.Add(rcDiv);
+            recentCard.Controls.Add(rcNow);
+            recentCard.Controls.Add(recHead);
+
+            // ---------- 运行日志：常驻 ----------
             var logCard = new Card { Dock = DockStyle.Fill };
             var logTitle = new Label
             {
-                Text = "最近通联",
+                Text = "运行日志",
                 Font = Theme.Ui(9.5F, FontStyle.Bold),
                 ForeColor = Theme.Text,
                 AutoSize = true,
@@ -574,7 +691,7 @@ namespace MmDvmPanel
                 Visible = false,
                 Margin = new Padding(8, 4, 0, 0)
             };
-            var btnLogWin = Ui.Button("日志", Theme.CardAlt, Theme.Muted, 64, 26);
+            var btnLogWin = Ui.Button("放大", Theme.CardAlt, Theme.Muted, 64, 26);
             btnLogWin.Margin = new Padding(8, 0, 0, 0);
             btnLogWin.Click += (s, e) => ShowLogWindow();
             tools.Controls.Add(btnLogWin);
@@ -595,65 +712,23 @@ namespace MmDvmPanel
             logTitle.AutoSize = false;
             logTitle.Width = 160;
             logTitle.TextAlign = ContentAlignment.MiddleLeft;
-            var logHead = new Panel { Dock = DockStyle.Top, Height = 34, BackColor = Theme.Card };
+            var logHead = new Panel { Dock = DockStyle.Top, Height = 30, BackColor = Theme.Card };
             logHead.Controls.Add(logTitle);
             logHead.Controls.Add(tools);
             logCard.Padding = new Padding(12, 6, 12, 12);
-
-            _rcCall = new Label
-            {
-                Text = "—",
-                Font = Theme.Ui(28F, FontStyle.Bold),
-                ForeColor = Theme.Text,
-                AutoSize = true,
-                Location = new Point(20, 42)
-            };
-            _rcId = new Label
-            {
-                Text = "DMR ID —",
-                Font = Theme.Ui(11F),
-                ForeColor = Color.FromArgb(79, 195, 247),
-                AutoSize = true,
-                Location = new Point(22, 94)
-            };
-            _rcWhere = new Label
-            {
-                Text = "城市 —",
-                Font = Theme.Ui(11.5F),
-                ForeColor = Color.FromArgb(176, 190, 197),
-                AutoSize = true,
-                Location = new Point(22, 120)
-            };
-            _rcPos = new Label
-            {
-                Text = "位置 —",
-                Font = Theme.Ui(10.5F),
-                ForeColor = Color.FromArgb(143, 163, 176),
-                AutoSize = true,
-                Location = new Point(22, 146)
-            };
-            _rcMeta = new Label
-            {
-                Text = "等待接收…",
-                Font = Theme.Ui(9.5F),
-                ForeColor = Theme.Muted,
-                AutoSize = true,
-                Location = new Point(22, 174)
-            };
-            logCard.Controls.Add(_rcCall);
-            logCard.Controls.Add(_rcId);
-            logCard.Controls.Add(_rcWhere);
-            logCard.Controls.Add(_rcPos);
-            logCard.Controls.Add(_rcMeta);
+            logCard.Controls.Add(_log);
             logCard.Controls.Add(logHead);
 
             right.Controls.Add(logCard);
+            right.Controls.Add(recentCard);
             right.Controls.Add(gridCard);
             gridCard.Dock = DockStyle.Top;
+            recentCard.Dock = DockStyle.Top;
             logCard.Dock = DockStyle.Fill;
             right.Controls.SetChildIndex(logCard, 0);
-            right.Controls.SetChildIndex(gridCard, 1);
-            ((Card)logCard).Padding = new Padding(12, 6, 12, 12);
+            right.Controls.SetChildIndex(recentCard, 1);
+            right.Controls.SetChildIndex(gridCard, 2);
+            recentCard.Margin = new Padding(0, 0, 0, 12);
             gridCard.Margin = new Padding(0, 0, 0, 12);
 
             _pageDash.Controls.Add(right);
@@ -2520,6 +2595,9 @@ namespace MmDvmPanel
         {
             if (_rcCall == null) return;
             LoadIdsDetail();
+            // 新呼号进来前，先把当前这条整组推到左栏「上一条」
+            if (!string.IsNullOrEmpty(call) && call != _rcRaw) PushPrev();
+            _rcRaw = call ?? "";
             _rcGps = "";
             _rcAt = DateTime.Now;
             string[] f = null;
@@ -2553,6 +2631,22 @@ namespace MmDvmPanel
             if (!string.IsNullOrEmpty(src)) meta.Add(src);
             meta.Add(DateTime.Now.ToString("HH:mm:ss"));
             _rcMeta.Text = string.Join("   ·   ", meta.ToArray());
+        }
+
+        // 把右栏当前这条搬到左栏
+        void PushPrev()
+        {
+            if (_rc2Call == null || _rcCall == null) return;
+            string cur = _rcCall.Text;
+            if (string.IsNullOrEmpty(cur) || cur == "—") return;
+            _rc2Call.Text = cur;
+            _rc2Call.ForeColor = Color.FromArgb(210, 220, 230);
+            _rc2Id.Text = _rcId.Text;
+            _rc2Where.Text = _rcWhere.Text;
+            string tail = _rcMeta.Text;
+            int k = tail.LastIndexOf("   ·   ", StringComparison.Ordinal);
+            string when = k > 0 ? tail.Substring(k + 7) : "";
+            _rc2Meta.Text = "上次 " + (when.Length > 0 ? when : "--:--:--");
         }
 
         void SetRecentGps(string gps)
