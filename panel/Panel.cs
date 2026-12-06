@@ -99,7 +99,7 @@ namespace MmDvmPanel
         Label _lblUpd;
         string _pkgUrl = "";
         string _manVer = "";
-        const string AppVersion = "1.13";
+        const string AppVersion = "1.14";
         // 内置在 exe 里的主机程序与默认配置：首次运行自动释放，做到“下一个 exe 就能跑”
         const string ResHost = "MMDVMHost.exe";
         const string ResIni = "MMDVM.ini";
@@ -294,7 +294,7 @@ namespace MmDvmPanel
                 Text = "串口",
                 ForeColor = Theme.Muted,
                 AutoSize = true,
-                Location = new Point(head.Width - 470, 28)
+                Location = new Point(head.Width - 562, 28)
             };
             lblPort.Anchor = AnchorStyles.Top | AnchorStyles.Right;
 
@@ -305,7 +305,7 @@ namespace MmDvmPanel
                 BackColor = Theme.CardAlt,
                 ForeColor = Theme.Text,
                 Width = 190,
-                Location = new Point(head.Width - 430, 24),
+                Location = new Point(head.Width - 522, 24),
                 Anchor = AnchorStyles.Top | AnchorStyles.Right,
                 DrawMode = DrawMode.OwnerDrawFixed,
                 ItemHeight = 20
@@ -324,6 +324,12 @@ namespace MmDvmPanel
             btnRefresh.Location = new Point(head.Width - 232, 23);
             btnRefresh.Anchor = AnchorStyles.Top | AnchorStyles.Right;
             btnRefresh.Click += (s, e) => RefreshPorts();
+
+            // 自动识别放到串口旁边，不用再翻到配置页
+            var btnAuto = Ui.Button("自动识别", Theme.CardAlt, Theme.Accent, 84, 32);
+            btnAuto.Location = new Point(head.Width - 324, 23);
+            btnAuto.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+            btnAuto.Click += (s, e) => AutoDetectSerial();
 
             _btnStartStop = Ui.Button("启动", Theme.Green, Color.White, 108, 34);
             _btnStartStop.Location = new Point(head.Width - 160, 22);
@@ -354,6 +360,7 @@ namespace MmDvmPanel
 
             head.Controls.Add(lblPort);
             head.Controls.Add(_cboPort);
+            head.Controls.Add(btnAuto);
             head.Controls.Add(btnRefresh);
             head.Controls.Add(_btnStartStop);
             head.Controls.Add(_lblStateChip);
@@ -594,7 +601,7 @@ namespace MmDvmPanel
                     "  · 服务器与数据：内置 28 台 Brandmeister 主机 + 在线更新 BM 主机表 + 手动添加 / 编辑 / 删除服务器；\r\n" +
                     "    可筛选、只看在线、62031 探测、填入配置；呼号库下载\r\n" +
                     "  · 远程控制：切 DMR / Idle、锁定发射、启停进程\r\n" +
-                    "  · 自动识别串口、打开 ini、打开日志目录\r\n\r\n" +
+                    "  · 右上角「自动识别」串口、打开 ini、打开日志目录\r\n\r\n" +
                     "更新服务器\r\n" +
                     "  " + UpdateApi + "\r\n" +
                     "  点「检查更新」直接问发布页，按文件清单比对：只有真正变了的文件才下载替换，MMDVM.ini 和日志永远不动；\r\n" +
@@ -1021,20 +1028,15 @@ namespace MmDvmPanel
             btnLog.Location = new Point(566, y);
             btnLog.Click += (s, e) => OpenPath(_baseDir);
 
-            var btnAuto = Ui.Button("自动识别串口", Theme.CardAlt, Theme.Accent, 130, 34);
-            btnAuto.Location = new Point(706, y);
-            btnAuto.Click += (s, e) => AutoDetectSerial();
-
             card.Controls.Add(btnSave);
             card.Controls.Add(btnSaveRun);
             card.Controls.Add(btnOpen);
             card.Controls.Add(btnLog);
-            card.Controls.Add(btnAuto);
 
             var hint = new Label
             {
                 Text = "说明：串口号 10 及以上需要写成 \\\\.\\COM12 的形式，面板会自动补全。\r\n" +
-                       "蓝牙重新配对后端口号会变，点「自动识别串口」会自动找到能应答 MMDVM 的那个口。\r\n" +
+                       "蓝牙重新配对后端口号会变，点右上角串口旁的「自动识别」会自动找到能应答 MMDVM 的那个口。\r\n" +
                        "频率按 MHz 填写，例如 434.300。配置文件按 UTF-8 无 BOM 保存，避免程序读不到第一个段。",
                 ForeColor = Theme.Muted,
                 Font = Theme.Ui(8.5F),
