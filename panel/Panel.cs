@@ -99,13 +99,17 @@ namespace MmDvmPanel
         Label _lblUpd;
         string _pkgUrl = "";
         string _manVer = "";
-        const string AppVersion = "1.12";
+        const string AppVersion = "1.13";
         // 内置在 exe 里的主机程序与默认配置：首次运行自动释放，做到“下一个 exe 就能跑”
         const string ResHost = "MMDVMHost.exe";
         const string ResIni = "MMDVM.ini";
         const string UpdateRepo = "jjay436/mmdvm-bluetooth-console";
         const string UpdateApi = "https://api.github.com/repos/" + UpdateRepo + "/releases/latest";
         const string ReleasesPage = "https://github.com/" + UpdateRepo + "/releases";
+        // BM 服务器列表在线更新源（发布页资产直链，不依赖 API 限流）
+        const string ServersUrl = "https://github.com/" + UpdateRepo + "/releases/latest/download/servers.csv";
+        // 官方主机列表（GitHub 更新源不可用时兜底）
+        const string BmMasterApi = "https://api.brandmeister.network/v2/master";
 
         // 在线更新用的组件信息（来自发布页的 update-manifest.json）
         class UpdFile
@@ -143,6 +147,8 @@ namespace MmDvmPanel
             _iniPath = Path.Combine(_baseDir, "MMDVM.ini");
             if (!File.Exists(_iniPath)) ExtractRes(ResIni, _iniPath);   // 首次运行放出内置配置模板
             _ini = new IniFile(_iniPath);
+            // TLS 1.2：GitHub、BM 接口都要求，.NET 4.8 默认不一定打开
+            try { ServicePointManager.SecurityProtocol |= (SecurityProtocolType)3072; } catch { }
 
             Text = "MMDVM 控制台";
             AutoScaleMode = AutoScaleMode.None;
@@ -185,15 +191,32 @@ namespace MmDvmPanel
                 StartHost();
         }
 
+        // 配置 / 数据 / 日志的存放目录
+        // 老布局（目录里有 MMDVM.ini 或主机）继续用原目录；否则一律放用户目录，
+        // exe 旁边只剩一个 exe，小白删不到配置也搞不乱。
+        public static string ConfigDir()
+        {
+            return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "MMDVM控制台");
+        }
+
         static string ResolveBaseDir()
         {
             string dir = AppDomain.CurrentDomain.BaseDirectory.TrimEnd('\\');
-            if (File.Exists(Path.Combine(dir, "MMDVMHost.exe"))) return dir;
             try
             {
+                if (File.Exists(Path.Combine(dir, "MMDVMHost.exe")) || File.Exists(Path.Combine(dir, "MMDVM.ini")))
+                    return dir;
                 DirectoryInfo parent = Directory.GetParent(dir);
-                if (parent != null && File.Exists(Path.Combine(parent.FullName, "MMDVMHost.exe")))
+                if (parent != null && (File.Exists(Path.Combine(parent.FullName, "MMDVMHost.exe"))
+                    || File.Exists(Path.Combine(parent.FullName, "MMDVM.ini"))))
                     return parent.FullName;
+            }
+            catch { }
+            try
+            {
+                string cfg = ConfigDir();
+                if (!Directory.Exists(cfg)) Directory.CreateDirectory(cfg);
+                return cfg;
             }
             catch { }
             return dir;
@@ -224,6 +247,12 @@ namespace MmDvmPanel
         {
             string p = Path.Combine(_baseDir, "MMDVMHost.exe");
             if (File.Exists(p)) return p;
+            string exeDir = Path.GetDirectoryName(Application.ExecutablePath);
+            if (!string.IsNullOrEmpty(exeDir))
+            {
+                string p2 = Path.Combine(exeDir, "MMDVMHost.exe");
+                if (File.Exists(p2)) return p2;     // exe 旁边有旧主机就直接用，不再重复释放
+            }
             string dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "MMDVM控制台", "bin");
             string exe = Path.Combine(dir, "MMDVMHost.exe");
             ExtractRes(ResHost, exe);
@@ -556,11 +585,14 @@ namespace MmDvmPanel
                     "这是什么\r\n" +
                     "  MMDVMHost（20200630）的图形外壳：启动/停止主机、改配置、看通联记录与日志；串口可以是蓝牙 SPP 出来的虚拟串口，\r\n" +
                     "  所以板子用蓝牙连着电脑也能跑。\r\n" +
-                    "  主机程序已内嵌在这个 exe 里，单独一个文件就能跑；第一次启动会把主机释放到 %LOCALAPPDATA%\\MMDVM控制台\\bin。\r\n\r\n" +
+                    "  主机程序已内嵌在这个 exe 里，单独一个文件就能跑；第一次启动会把主机释放到 %LOCALAPPDATA%\\MMDVM控制台\\bin。\r\n" +
+                    "  配置、服务器表、呼号库、日志也都在 %LOCALAPPDATA%\\MMDVM控制台 里，exe 旁边不会多出任何文件，\r\n" +
+                    "  这样误删 exe 旁边的文件也不会把配置搞丢。\r\n\r\n" +
                     "主要功能\r\n" +
                     "  · 仪表盘：连接状态、串口、频率、主服务器、通联记录、实时日志\r\n" +
                     "  · 配置：呼号 / DMR ID / 串口 / 频率 / 主服务器下拉选 / 端口 / 密码，保存后重启生效\r\n" +
-                    "  · 服务器与数据：内置 28 台 Brandmeister 主机，可筛选、只看在线、62031 探测、填入配置；呼号库下载\r\n" +
+                    "  · 服务器与数据：内置 28 台 Brandmeister 主机 + 在线更新 BM 主机表 + 手动添加 / 编辑 / 删除服务器；\r\n" +
+                    "    可筛选、只看在线、62031 探测、填入配置；呼号库下载\r\n" +
                     "  · 远程控制：切 DMR / Idle、锁定发射、启停进程\r\n" +
                     "  · 自动识别串口、打开 ini、打开日志目录\r\n\r\n" +
                     "更新服务器\r\n" +
@@ -601,11 +633,16 @@ namespace MmDvmPanel
                 OpenUrl(u);
             };
 
+            var btnCfgDir = Ui.Button("打开配置目录", Theme.CardAlt, Theme.Text, 118, 34);
+            btnCfgDir.Location = new Point(660, y);
+            btnCfgDir.Click += (s, e) => OpenPath(_baseDir);
+
             card.Controls.Add(btnCheck);
             card.Controls.Add(btnPage);
             card.Controls.Add(btnRepo);
             card.Controls.Add(btnCopy);
             card.Controls.Add(btnPkg);
+            card.Controls.Add(btnCfgDir);
 
             _lblUpd = new Label
             {
@@ -1108,12 +1145,36 @@ namespace MmDvmPanel
             btnReset.Location = new Point(670, 37);
             btnReset.Click += (s, e) =>
             {
+                if (MessageBox.Show(this, "把列表恢复成内置的默认服务器？\r\n自己手动添加的会被清掉。", "恢复默认",
+                    MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
                 _servers.Clear();
                 _servers.AddRange(DefaultServers());
                 SaveServers();
                 RefreshSrvGrid();
-                Info("服务器列表已恢复默认 " + _servers.Count + " 条");
+                FillAddrCombo(AddrFromCombo());
+                Say("服务器列表已恢复默认 " + _servers.Count + " 条");
             };
+
+            var btnUpdSrv = Ui.Button("更新列表", Theme.Green, Color.White, 92, 28);
+            btnUpdSrv.Location = new Point(770, 37);
+            btnUpdSrv.Click += (s, e) => UpdateServerList();
+
+            // 第二排：手动添加 / 编辑 / 删除
+            var btnAddSrv = Ui.Button("添加服务器", Theme.Accent, Color.White, 104, 28);
+            btnAddSrv.Location = new Point(16, 74);
+            btnAddSrv.Click += (s, e) => EditServer(null);
+
+            var btnEditSrv = Ui.Button("编辑选中", Theme.CardAlt, Theme.Text, 92, 28);
+            btnEditSrv.Location = new Point(128, 74);
+            btnEditSrv.Click += (s, e) =>
+            {
+                if (_gridSrv.CurrentRow == null || _gridSrv.CurrentRow.Tag == null) { Warn("先选中一行服务器"); return; }
+                EditServer((SrvEntry)_gridSrv.CurrentRow.Tag);
+            };
+
+            var btnDelSrv = Ui.Button("删除选中", Theme.CardAlt, Theme.Red, 92, 28);
+            btnDelSrv.Location = new Point(228, 74);
+            btnDelSrv.Click += (s, e) => DeleteServer();
 
             _lblSrvStatus = new Label
             {
@@ -1121,7 +1182,7 @@ namespace MmDvmPanel
                 ForeColor = Theme.Muted,
                 Font = Theme.Ui(8.5F),
                 AutoSize = true,
-                Location = new Point(772, 43)
+                Location = new Point(334, 80)
             };
 
             _gridSrv = new DataGridView
@@ -1140,8 +1201,8 @@ namespace MmDvmPanel
                 ColumnHeadersHeight = 30,
                 RowTemplate = { Height = 26 },
                 Font = Theme.Ui(9F),
-                Location = new Point(14, 72),
-                Size = new Size(cardSrv.Width - 28, cardSrv.Height - 86),
+                Location = new Point(14, 112),
+                Size = new Size(cardSrv.Width - 28, cardSrv.Height - 126),
                 Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right | AnchorStyles.Bottom
             };
             _gridSrv.ColumnHeadersDefaultCellStyle.BackColor = Theme.CardAlt;
@@ -1159,7 +1220,7 @@ namespace MmDvmPanel
             _gridSrv.Columns["port"].FillWeight = 30;
             _gridSrv.Columns["state"].FillWeight = 34;
             _gridSrv.CellDoubleClick += (s, e) => { if (e.RowIndex >= 0) ApplySelectedServer(); };
-            cardSrv.Resize += (s, e) => _gridSrv.Size = new Size(cardSrv.Width - 28, cardSrv.Height - 86);
+            cardSrv.Resize += (s, e) => _gridSrv.Size = new Size(cardSrv.Width - 28, cardSrv.Height - 126);
 
             cardSrv.Controls.Add(lblFilter);
             cardSrv.Controls.Add(_txtSrvFilter);
@@ -1168,6 +1229,10 @@ namespace MmDvmPanel
             cardSrv.Controls.Add(btnUse);
             cardSrv.Controls.Add(btnOpenSrv);
             cardSrv.Controls.Add(btnReset);
+            cardSrv.Controls.Add(btnUpdSrv);
+            cardSrv.Controls.Add(btnAddSrv);
+            cardSrv.Controls.Add(btnEditSrv);
+            cardSrv.Controls.Add(btnDelSrv);
             cardSrv.Controls.Add(_lblSrvStatus);
             cardSrv.Controls.Add(_gridSrv);
 
@@ -1209,7 +1274,9 @@ namespace MmDvmPanel
             AddCardTitle(cardTip, "说明");
             cardTip.Controls.Add(new Label
             {
-                Text = "· 列表存在程序目录的 servers.csv，可用记事本改；点「恢复默认」可还原成内置列表。\r\n" +
+                Text = "· 列表由软件自己管理（存在用户目录，界面里增删改即可，不用碰文件）；点「恢复默认」还原成内置列表。\r\n" +
+                       "· 「更新列表」从发布页拉最新的 BM 主机表，合并进现有列表，自己加的条目会保留。\r\n" +
+                       "· 「添加服务器」可自己填地址端口（比如自建或私有 BM 主机），加完直接出现在配置页的下拉里。\r\n" +
                        "· 「检测在线」对每个地址做一次 TCP 62031 探测，单个超时 2.5 秒。\r\n" +
                        "· 显示「主机可达」表示域名能解析但这台机器的网络连不上 62031，多为运营商或防火墙拦截。\r\n" +
                        "· BM 主服务器对同一 IP 有连接数限制，探测失败不代表服务器不能用，以日志 Logged into the master 为准。\r\n" +
@@ -1217,7 +1284,7 @@ namespace MmDvmPanel
                 ForeColor = Theme.Muted,
                 Font = Theme.Ui(8.5F),
                 AutoSize = false,
-                Size = new Size(820, 110),
+                Size = new Size(860, 130),
                 Location = new Point(16, 40)
             });
 
@@ -1319,6 +1386,110 @@ namespace MmDvmPanel
                 File.WriteAllText(ServerFile, sb.ToString(), new UTF8Encoding(false));
             }
             catch (Exception ex) { Warn("保存服务器列表失败：" + ex.Message); }
+        }
+
+        // 从发布页拉最新服务器表，与本地合并：同一地址用远端的覆盖，本地独有的（手动添加的）保留
+        void UpdateServerList()
+        {
+            try
+            {
+                string csv;
+                using (var wc = new WebClient())
+                {
+                    wc.Headers[HttpRequestHeader.UserAgent] = "MMDVMConsole/" + AppVersion;
+                    wc.Encoding = new UTF8Encoding(false);
+                    csv = wc.DownloadString(ServersUrl + "?t=" + DateTime.Now.Ticks.ToString());
+                }
+                var remote = ParseServers(csv);
+                if (remote.Count == 0) { Say("下载到的服务器列表是空的，检查网络后再试", true); return; }
+
+                int add = 0, upd = 0;
+                foreach (var r in remote)
+                {
+                    int i = _servers.FindIndex(x => x.Host.Equals(r.Host, StringComparison.OrdinalIgnoreCase));
+                    if (i < 0) { _servers.Add(r); add++; }
+                    else
+                    {
+                        if (!_servers[i].Id.Equals(r.Id) || !_servers[i].Region.Equals(r.Region) || _servers[i].Port != r.Port)
+                            upd++;
+                        _servers[i].Id = r.Id;
+                        _servers[i].Region = r.Region;
+                        _servers[i].Port = r.Port;
+                    }
+                }
+                SaveServers();
+                string cur = AddrFromCombo();
+                FillAddrCombo(cur);
+                RefreshSrvGrid();
+                Say(string.Format("服务器列表已更新：新增 {0} 条，更新 {1} 条，共 {2} 条。", add, upd, _servers.Count));
+            }
+            catch (Exception ex)
+            {
+                Say("更新服务器列表失败：" + ex.Message + "\r\n可以点「恢复默认」用内置列表先用着。", true);
+            }
+        }
+
+        static List<SrvEntry> ParseServers(string csv)
+        {
+            var list = new List<SrvEntry>();
+            if (string.IsNullOrEmpty(csv)) return list;
+            foreach (string raw in csv.Replace("\r\n", "\n").Replace('\r', '\n').Split('\n'))
+            {
+                string line = raw.Trim();
+                if (line.Length == 0 || line.StartsWith("#")) continue;
+                string[] p = line.Split(',');
+                if (p.Length < 4) continue;
+                if (p[0].Trim().Equals("id", StringComparison.OrdinalIgnoreCase)) continue;
+                var s = new SrvEntry { Id = p[0].Trim(), Region = p[1].Trim() };
+                int port;
+                s.Port = int.TryParse(p[2].Trim(), out port) ? port : BmPort;
+                s.Host = p[3].Trim();
+                if (s.Host.Length > 0) list.Add(s);
+            }
+            return list;
+        }
+
+        // 手动添加（cur == null）或编辑已有条目
+        void EditServer(SrvEntry cur)
+        {
+            using (var dlg = new ServerEditForm(cur))
+            {
+                if (dlg.ShowDialog(this) != DialogResult.OK) return;
+                string host = dlg.SrvHost.Trim();
+                int i = _servers.FindIndex(x => x.Host.Equals(host, StringComparison.OrdinalIgnoreCase));
+                if (cur == null)
+                {
+                    if (i >= 0) { Say("这个地址已经在列表里了", true); return; }
+                    _servers.Insert(0, new SrvEntry { Id = dlg.SrvId, Region = dlg.SrvRegion, Host = host, Port = dlg.SrvPort });
+                }
+                else
+                {
+                    if (i >= 0 && !object.ReferenceEquals(_servers[i], cur)) { Say("这个地址已经在列表里了", true); return; }
+                    cur.Id = dlg.SrvId;
+                    cur.Region = dlg.SrvRegion;
+                    cur.Host = host;
+                    cur.Port = dlg.SrvPort;
+                }
+                SaveServers();
+                string keep = AddrFromCombo();
+                FillAddrCombo(keep);
+                RefreshSrvGrid();
+                Say(cur == null ? "已添加服务器 " + host + ":" + dlg.SrvPort + "\r\n到「配置」页的主服务器下拉里就能选到它。" : "已保存修改 " + host + ":" + dlg.SrvPort);
+            }
+        }
+
+        void DeleteServer()
+        {
+            if (_gridSrv.CurrentRow == null || _gridSrv.CurrentRow.Tag == null) { Warn("先选中一行服务器"); return; }
+            var s = (SrvEntry)_gridSrv.CurrentRow.Tag;
+            if (MessageBox.Show(this, "从列表里删除 " + s.Name + "（" + s.Host + "）？\r\n不影响正在使用的配置。", "删除服务器",
+                MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
+            _servers.Remove(s);
+            SaveServers();
+            string keep = AddrFromCombo();
+            FillAddrCombo(keep);
+            RefreshSrvGrid();
+            Say("已删除 " + s.Host);
         }
 
         void RefreshSrvGrid()
@@ -2150,6 +2321,15 @@ namespace MmDvmPanel
             SetState(msg.Length > 12 ? msg.Substring(0, 12) : msg, Theme.Red);
         }
 
+        // 用户点的按钮，结果要用弹窗讲清楚（只写日志的话新手看不到）
+        void Say(string msg, bool error = false)
+        {
+            AppendLog((error ? "W: " : "P: ") + DateTime.Now.ToString("HH:mm:ss") + " [面板] " + msg);
+            if (error) SetState(msg.Length > 12 ? msg.Substring(0, 12) : msg, Theme.Red);
+            MessageBox.Show(this, msg, error ? "出错了" : "完成",
+                MessageBoxButtons.OK, error ? MessageBoxIcon.Warning : MessageBoxIcon.Information);
+        }
+
         static void OpenPath(string path)
         {
             try { Process.Start(new ProcessStartInfo(path) { UseShellExecute = true }); }
@@ -2171,6 +2351,93 @@ namespace MmDvmPanel
         public int Port = 62031;
         public string State = "—";
         public string Name { get { return Id + " · " + Region; } }
+    }
+
+    // 手动添加 / 编辑服务器的小对话框
+    class ServerEditForm : Form
+    {
+        public string SrvId = "", SrvRegion = "", SrvHost = "";
+        public int SrvPort = 62031;
+        TextBox _tId, _tRegion, _tHost, _tPort;
+
+        static Label Lbl(string text, int x, int y)
+        {
+            return new Label { Text = text, ForeColor = Theme.Muted, AutoSize = true, Location = new Point(x, y) };
+        }
+
+        static TextBox Box(int x, int y, int w, string text)
+        {
+            return new TextBox
+            {
+                Text = text ?? "",
+                BackColor = Theme.CardAlt,
+                ForeColor = Theme.Text,
+                BorderStyle = BorderStyle.FixedSingle,
+                Font = Theme.Ui(9.5F),
+                Width = w,
+                Location = new Point(x, y)
+            };
+        }
+
+        public ServerEditForm(SrvEntry cur)
+        {
+            Text = cur == null ? "添加服务器" : "编辑服务器";
+            FormBorderStyle = FormBorderStyle.FixedDialog;
+            StartPosition = FormStartPosition.CenterParent;
+            MaximizeBox = false;
+            MinimizeBox = false;
+            ShowInTaskbar = false;
+            ClientSize = new Size(360, 246);
+            BackColor = Theme.Card;
+            ForeColor = Theme.Text;
+            Font = Theme.Ui(9F);
+
+            if (cur != null) { SrvId = cur.Id; SrvRegion = cur.Region; SrvHost = cur.Host; SrvPort = cur.Port; }
+
+            Controls.Add(Lbl("编号（如 4602，可留空）", 16, 16));
+            _tId = Box(16, 36, 150, SrvId);
+            Controls.Add(_tId);
+
+            Controls.Add(Lbl("区域（如 中国）", 190, 16));
+            _tRegion = Box(190, 36, 150, SrvRegion);
+            Controls.Add(_tRegion);
+
+            Controls.Add(Lbl("地址（域名或 IP）", 16, 72));
+            _tHost = Box(16, 92, 324, SrvHost);
+            Controls.Add(_tHost);
+
+            Controls.Add(Lbl("端口", 16, 128));
+            _tPort = Box(16, 148, 150, SrvPort.ToString());
+            Controls.Add(_tPort);
+
+            Controls.Add(Lbl("地址填 master.brandmeister.network 这类域名，或自建主机的 IP", 16, 176));
+
+            var ok = Ui.Button("确定", Theme.Accent, Color.White, 84, 32);
+            ok.Location = new Point(160, 202);
+            ok.Click += (s, e) =>
+            {
+                string host = _tHost.Text.Trim();
+                if (host.Length == 0) { MessageBox.Show(this, "地址不能为空", "添加服务器"); return; }
+                int port;
+                if (!int.TryParse(_tPort.Text.Trim(), out port) || port < 1 || port > 65535)
+                { MessageBox.Show(this, "端口要填 1-65535 之间的数字", "添加服务器"); return; }
+                SrvId = _tId.Text.Trim();
+                SrvRegion = _tRegion.Text.Trim();
+                SrvHost = host;
+                SrvPort = port;
+                DialogResult = DialogResult.OK;
+                Close();
+            };
+
+            var cancel = Ui.Button("取消", Theme.CardAlt, Theme.Text, 84, 32);
+            cancel.Location = new Point(256, 202);
+            cancel.Click += (s, e) => { DialogResult = DialogResult.Cancel; Close(); };
+
+            Controls.Add(ok);
+            Controls.Add(cancel);
+            AcceptButton = ok;
+            CancelButton = cancel;
+        }
     }
 
     class NavButton : Button

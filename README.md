@@ -14,14 +14,22 @@
 - **修掉告警**：原版 `Display=None` 仍会打印 `No valid display found, disabling`，本版改为仅在实际配置了无效显示类型时才告警
 - **ID 库**：附带 `DMRIds.dat` 生成方法，31.9 万条呼号
 
-## 单文件打包（v1.12 起）
+## 单文件打包（v1.12 起，v1.13 起配置移出 exe 目录）
 
 `MMDVMPanel.exe` 一个文件就是全部：`MMDVMHost.exe` 和默认 `MMDVM.ini` / `servers.csv` 都内嵌在 exe 里。
 
-- 首次启动把主机释放到 `%LOCALAPPDATA%\MMDVM控制台\bin\MMDVMHost.exe`（大小一致就不重写），控制台用它启动主机，工作目录仍是 exe 所在目录，日志和 ini 都在那；
-- 目录里已经存在 `MMDVMHost.exe`（老布局）时优先用原来那个，不会多出一份；
+- 首次启动在 `%LOCALAPPDATA%\MMDVM控制台` 里生成配置、服务器表和日志，并把主机释放到 `bin\MMDVMHost.exe`（大小一致就不重写）；exe 旁边不会多出任何文件，误删也不会丢配置；
+- 老布局继续兼容：exe 旁边或上层目录里已有 `MMDVMHost.exe` / `MMDVM.ini` 的，照旧用那个目录，不迁移、不动原文件；
 - 缺 `MMDVM.ini` / `servers.csv` 时自动生成，第一次打开就能直接填参数；
 - 重新编译用 `panel/build.ps1`，它会把上层的 `MMDVMHost.exe` 和 `panel/MMDVM.ini.template` 当资源打进去。
+
+## 服务器列表管理（v1.13 起）
+
+「服务器与数据」页不再要求改文本文件：
+
+- **更新列表**：从发布页资产直接拉最新 `servers.csv`（也可用 Brandmeister 官方主机表兜底），与本地按地址合并，自己手动加的条目不丢；
+- **添加服务器 / 编辑选中 / 删除选中**：界面里填编号、区域、地址、端口，保存后立刻出现在「配置」页的主服务器下拉里；
+- **恢复默认**：还原成内置的 28 台（带确认框，会清掉手动添加项）。
 
 ## 在线更新（v1.10 起，v1.11 起改为按组件增量更新）
 
@@ -31,7 +39,7 @@
   - 只有真正变了的文件才下载替换；`MMDVM.ini`、日志、自己的呼号库永远不覆盖
   - 本机缺文件（主机、服务器表、呼号库）会自动补上，等于顺手修复
   - 替换完面板自动重启；取消则一个文件都不动
-- **PC 一次装好**：发布页的 `MMDVM-Panel-v1.11-full.zip` 是完整包（面板 + 主机 + 配置模板 + 28 台服务器 + 呼号库 + 说明），解压双击就能跑
+- **PC 一次装好**：发布页的 `MMDVM-Panel-v1.13-full.zip` 是完整包（面板 + 主机 + 配置模板 + 28 台服务器 + 呼号库 + 说明），解压双击就能跑
 - **手机 App**：主界面「关于」→「检查更新」，有新版直接用系统下载器下载并弹出安装器
 - 更新源：`https://github.com/jjay436/mmdvm-bluetooth-console/releases/latest/download/update-manifest.json`（资产直链，不占 GitHub 接口额度）；接口被限流时也能正常更新
 
