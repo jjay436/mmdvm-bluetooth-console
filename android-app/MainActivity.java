@@ -290,6 +290,14 @@ public class MainActivity extends Activity implements HostCore.Sink {
             public void onClick(View v) { tvLog.setText(""); }
         });
         rowLog.addView(btnClear);
+
+        Button btnAbout = makeButton("关于");
+        btnAbout.setTextSize(12);
+        btnAbout.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.6f));
+        btnAbout.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) { openAbout(); }
+        });
+        rowLog.addView(btnAbout);
         root.addView(rowLog);
 
         // 日志
@@ -855,6 +863,286 @@ public class MainActivity extends Activity implements HostCore.Sink {
             if (v > 0 && v < 10000) return String.valueOf(Math.round(v * 1000000.0));
         } catch (Exception ignored) { }
         return mhz.trim();
+    }
+
+    // ---------- 关于 / 在线更新 ----------
+
+    private static final String UPDATE_REPO = "jjay436/mmdvm-bluetooth-console";
+    private static final String UPDATE_API = "https://api.github.com/repos/" + UPDATE_REPO + "/releases/latest";
+    private static final String RELEASES_PAGE = "https://github.com/" + UPDATE_REPO + "/releases";
+
+    private String appVersion() {
+        try {
+            return getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
+        } catch (Throwable t) {
+            return "?";
+        }
+    }
+
+    private void openAbout() {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(18), dp(10), dp(18), dp(6));
+        box.setBackgroundColor(Color.parseColor("#141A22"));
+
+        TextView tv = new TextView(this);
+        tv.setText(
+                "MMDVM 手机主机  v" + appVersion() + "\n\n" +
+                "手机本地跑 MMDVMHost（20200630），蓝牙 SPP 或 USB OTG 接 MMDVM 热点板，WiFi 直连 Brandmeister，不需要电脑。\n\n" +
+                "主要功能\n" +
+                "· 启动 / 停止主机，虚拟串口由 App 内部提供\n" +
+                "· 基本设置：呼号、DMR ID、服务器密码、主服务器下拉、收发频率\n" +
+                "· BM 服务器列表：筛选、只看在线、62031 探测、点行填入配置\n" +
+                "· 呼号库下载（database.radioid.net，裁剪后约 32 万条）\n" +
+                "· 蓝牙重配、日志复制\n\n" +
+                "更新服务器\n" + UPDATE_API + "\n\n" +
+                "开源仓库\n" + RELEASES_PAGE + "\n\n" +
+                "点下面「检查更新」会直接连更新服务器，有新版本就在软件里下载安装，不用自己去 GitHub 找。");
+        tv.setTextSize(12.5f);
+        tv.setTextColor(Color.parseColor("#CFD8DC"));
+        tv.setLineSpacing(dp(2), 1f);
+        box.addView(tv);
+
+        new AlertDialog.Builder(this)
+                .setTitle("关于软件")
+                .setView(box)
+                .setPositiveButton("检查更新", new DialogInterface.OnClickListener() {
+                    public void onClick(DialogInterface d, int w) { checkUpdate(false); }
+                })
+                .setNeutralButton("打开发布页", new DialogInterface.OnClickListener() {
+                    public void onClick(DialogInterface d, int w) {
+                        try {
+                            startActivity(new Intent(Intent.ACTION_VIEW, android.net.Uri.parse(RELEASES_PAGE)));
+                        } catch (Throwable t) {
+                            setStatus("没有可用的浏览器", "#FFB74D");
+                        }
+                    }
+                })
+                .setNegativeButton("关闭", null)
+                .show();
+    }
+
+    private void checkUpdate(final boolean silent) {
+        setStatus("正在检查更新…", "#4FC3F7");
+        new Thread(new Runnable() {
+            public void run() {
+                try {
+                    String tagS = null, bodyS = "", urlS = null, nameS = null;
+                    try {
+                        org.json.JSONObject rel = httpJson(UPDATE_API);
+                        tagS = rel.optString("tag_name", "");
+                        if (tagS.length() == 0) throw new Exception("发布页没有版本号");
+                        bodyS = rel.optString("body", "");
+                        org.json.JSONArray arr = rel.optJSONArray("assets");
+                        for (int i = 0; arr != null && i < arr.length(); i++) {
+                            org.json.JSONObject a = arr.getJSONObject(i);
+                            String n = a.optString("name", "");
+                            if (n.toLowerCase().endsWith(".apk")) {
+                                urlS = a.optString("browser_download_url", "");
+                                nameS = n;
+                                break;
+                            }
+                        }
+                    } catch (Throwable apiErr) {
+                        appendLog("更新接口不可用（" + apiErr.getMessage() + "），改用发布页跳转");
+                        tagS = latestTagByRedirect();
+                        String v = tagS;
+                        if (v.startsWith("v") || v.startsWith("V")) v = v.substring(1);
+                        nameS = "MMDVMPhoneHost-v" + v + ".apk";
+                        urlS = "https://github.com/" + UPDATE_REPO + "/releases/download/" + tagS + "/" + nameS;
+                        bodyS = "（更新接口暂时限流，已从发布页读取版本号，更新说明见发布页）";
+                    }
+                    final String tag = tagS;
+                    String latest = tag;
+                    if (latest.startsWith("v") || latest.startsWith("V")) latest = latest.substring(1);
+
+                    if (!isNewer(latest, appVersion())) {
+                        runOnUiThread(new Runnable() {
+                            public void run() {
+                                setStatus("已是最新版本 v" + appVersion(), "#66BB6A");
+                                new AlertDialog.Builder(MainActivity.this)
+                                        .setTitle("检查更新")
+                                        .setMessage("当前版本 v" + appVersion() + "，更新服务器上也是这个版本，不用更新。")
+                                        .setPositiveButton("好", null)
+                                        .show();
+                            }
+                        });
+                        return;
+                    }
+
+                    String body = bodyS;
+                    String url = urlS, name = nameS;
+                    if (url == null || url.length() == 0) throw new Exception("这个版本没带 APK");
+
+                    final String fTag = tag, fBody = body, fUrl = url, fName = name;
+                    runOnUiThread(new Runnable() {
+                        public void run() { showUpdateDialog(fTag, fBody, fUrl, fName); }
+                    });
+                } catch (final Throwable e) {
+                    runOnUiThread(new Runnable() {
+                        public void run() {
+                            setStatus("检查更新失败：" + e.getMessage(), "#EF5350");
+                            if (!silent) {
+                                new AlertDialog.Builder(MainActivity.this)
+                                        .setTitle("检查更新失败")
+                                        .setMessage("连不上更新服务器：\n" + e.getMessage() +
+                                                "\n\n可以点「打开发布页」手动下载。")
+                                        .setPositiveButton("好", null)
+                                        .show();
+                            }
+                        }
+                    });
+                }
+            }
+        }).start();
+    }
+
+    private void showUpdateDialog(String tag, String body, final String url, final String name) {
+        StringBuilder sb = new StringBuilder();
+        sb.append("当前版本：v").append(appVersion()).append("\n");
+        sb.append("最新版本：").append(tag).append("\n\n");
+        if (body != null && body.length() > 0) {
+            String b = body.replace("\r", "");
+            if (b.length() > 900) b = b.substring(0, 900) + "…";
+            sb.append(b);
+        }
+        sb.append("\n\n点「下载更新」后自动下载到系统「下载」目录并弹出安装；如果提示禁止安装，选允许即可。安装包 ").append(name);
+
+        new AlertDialog.Builder(this)
+                .setTitle("发现新版本 " + tag)
+                .setMessage(sb.toString())
+                .setPositiveButton("下载更新", new DialogInterface.OnClickListener() {
+                    public void onClick(DialogInterface d, int w) { downloadApk(url, name); }
+                })
+                .setNegativeButton("以后再说", null)
+                .show();
+    }
+
+    private void downloadApk(String url, String name) {
+        try {
+            final android.app.DownloadManager dm =
+                    (android.app.DownloadManager) getSystemService(DOWNLOAD_SERVICE);
+            android.app.DownloadManager.Request r =
+                    new android.app.DownloadManager.Request(android.net.Uri.parse(url));
+            r.setTitle("MMDVM 手机主机 " + name);
+            r.setDescription("正在下载更新，完成后自动弹出安装");
+            r.setMimeType("application/vnd.android.package-archive");
+            r.setNotificationVisibility(
+                    android.app.DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
+            r.setDestinationInExternalPublicDir(android.os.Environment.DIRECTORY_DOWNLOADS, name);
+            final long id = dm.enqueue(r);
+            setStatus("正在下载更新 " + name + " …", "#4FC3F7");
+            appendLog("开始下载更新：" + name);
+
+            new Thread(new Runnable() {
+                public void run() {
+                    android.app.DownloadManager.Query q = new android.app.DownloadManager.Query().setFilterById(id);
+                    for (int i = 0; i < 600; i++) {
+                        try { Thread.sleep(1000); } catch (InterruptedException ignored) { }
+                        android.database.Cursor c = dm.query(q);
+                        if (c == null) continue;
+                        try {
+                            if (!c.moveToFirst()) continue;
+                            int st = c.getInt(c.getColumnIndex(android.app.DownloadManager.COLUMN_STATUS));
+                            if (st == android.app.DownloadManager.STATUS_SUCCESSFUL) {
+                                runOnUiThread(new Runnable() {
+                                    public void run() {
+                                        setStatus("更新已下载，正在打开安装…", "#66BB6A");
+                                        appendLog("更新下载完成，调用系统安装器");
+                                        installApk(dm, id);
+                                    }
+                                });
+                                return;
+                            }
+                            if (st == android.app.DownloadManager.STATUS_FAILED) {
+                                final int reason = c.getInt(c.getColumnIndex(android.app.DownloadManager.COLUMN_REASON));
+                                runOnUiThread(new Runnable() {
+                                    public void run() {
+                                        setStatus("更新下载失败（" + reason + "）", "#EF5350");
+                                        appendLog("更新下载失败，reason=" + reason);
+                                    }
+                                });
+                                return;
+                            }
+                        } finally { c.close(); }
+                    }
+                }
+            }).start();
+        } catch (Throwable t) {
+            setStatus("下载更新失败：" + t.getMessage(), "#EF5350");
+            appendLog("下载更新失败：" + t);
+        }
+    }
+
+    private void installApk(android.app.DownloadManager dm, long id) {
+        android.net.Uri uri = null;
+        try { uri = dm.getUriForDownloadedFile(id); } catch (Throwable ignored) { }
+        if (uri == null) {
+            setStatus("已下载到「下载」目录，请手动点安装", "#FFB74D");
+            return;
+        }
+        Intent i = new Intent(Intent.ACTION_VIEW);
+        i.setDataAndType(uri, "application/vnd.android.package-archive");
+        i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+        try {
+            startActivity(i);
+        } catch (Throwable t) {
+            setStatus("已下载到「下载」目录，请手动点安装", "#FFB74D");
+            appendLog("调起安装器失败：" + t);
+        }
+    }
+
+    private String latestTagByRedirect() throws Exception {
+        java.net.HttpURLConnection c = null;
+        try {
+            c = (java.net.HttpURLConnection) new java.net.URL(RELEASES_PAGE + "/latest").openConnection();
+            c.setInstanceFollowRedirects(true);
+            c.setConnectTimeout(12000);
+            c.setReadTimeout(15000);
+            c.setRequestProperty("User-Agent", "MMDVMPhoneHost");
+            c.getResponseCode();
+            String u = c.getURL().toString();
+            int i = u.indexOf("/tag/");
+            if (i < 0) throw new Exception("发布页跳转里没有版本号");
+            return u.substring(i + 5).replace("/", "").trim();
+        } finally {
+            if (c != null) c.disconnect();
+        }
+    }
+
+    private org.json.JSONObject httpJson(String url) throws Exception {
+        java.net.HttpURLConnection c = null;
+        try {
+            c = (java.net.HttpURLConnection) new java.net.URL(url).openConnection();
+            c.setConnectTimeout(12000);
+            c.setReadTimeout(15000);
+            c.setRequestProperty("User-Agent", "MMDVMPhoneHost");
+            c.setRequestProperty("Accept", "application/vnd.github+json");
+            int code = c.getResponseCode();
+            InputStream in = code >= 400 ? c.getErrorStream() : c.getInputStream();
+            StringBuilder sb = new StringBuilder();
+            BufferedReader br = new BufferedReader(new InputStreamReader(in, "UTF-8"));
+            String line;
+            while ((line = br.readLine()) != null) sb.append(line).append('\n');
+            br.close();
+            if (code >= 400) throw new Exception("HTTP " + code);
+            return new org.json.JSONObject(sb.toString());
+        } finally {
+            if (c != null) c.disconnect();
+        }
+    }
+
+    private static boolean isNewer(String latest, String cur) {
+        String[] a = latest.split("[^0-9]");
+        String[] b = cur.split("[^0-9]");
+        int n = Math.max(a.length, b.length);
+        for (int i = 0; i < n; i++) {
+            int x = 0, y = 0;
+            try { if (i < a.length && a[i].length() > 0) x = Integer.parseInt(a[i]); } catch (Throwable ignored) { }
+            try { if (i < b.length && b[i].length() > 0) y = Integer.parseInt(b[i]); } catch (Throwable ignored) { }
+            if (x != y) return x > y;
+        }
+        return false;
     }
 
     private void openBasicConfig() {

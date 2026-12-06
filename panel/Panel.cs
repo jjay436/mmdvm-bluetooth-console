@@ -94,8 +94,13 @@ namespace MmDvmPanel
         string _tailPath;
         long _tailPos = -1;
         CheckBox _chkScroll;
-        NavButton _navDash, _navCfg, _navCtl, _navData;
-        Panel _pageDash, _pageCfg, _pageCtl, _pageData;
+        NavButton _navDash, _navCfg, _navCtl, _navData, _navAbout;
+        Panel _pageDash, _pageCfg, _pageCtl, _pageData, _pageAbout;
+        Label _lblUpd;
+        const string AppVersion = "1.10";
+        const string UpdateRepo = "jjay436/mmdvm-bluetooth-console";
+        const string UpdateApi = "https://api.github.com/repos/" + UpdateRepo + "/releases/latest";
+        const string ReleasesPage = "https://github.com/" + UpdateRepo + "/releases";
 
         // 数据页：服务器列表 + BM 数据
         DataGridView _gridSrv;
@@ -141,6 +146,7 @@ namespace MmDvmPanel
             BuildConfig();
             BuildControl();
             BuildData();
+            BuildAbout();
 
             LoadConfigToUi();
             RefreshPorts();
@@ -155,8 +161,9 @@ namespace MmDvmPanel
             Controls.SetChildIndex(_pageCfg, 1);
             Controls.SetChildIndex(_pageCtl, 2);
             Controls.SetChildIndex(_pageData, 3);
-            Controls.SetChildIndex(_navBar, 4);
-            Controls.SetChildIndex(_headBar, 5);
+            Controls.SetChildIndex(_pageAbout, 4);
+            Controls.SetChildIndex(_navBar, 5);
+            Controls.SetChildIndex(_headBar, 6);
 
             DetectExternalInstance();
 
@@ -287,7 +294,8 @@ namespace MmDvmPanel
             _navCfg = new NavButton("配置", 1) { Location = new Point(122, 8) };
             _navCtl = new NavButton("远程控制", 2) { Location = new Point(206, 8) };
             _navData = new NavButton("服务器与数据", 3) { Location = new Point(322, 8) };
-            foreach (var b in new[] { _navDash, _navCfg, _navCtl, _navData })
+            _navAbout = new NavButton("关于 / 更新", 4) { Location = new Point(474, 8) };
+            foreach (var b in new[] { _navDash, _navCfg, _navCtl, _navData, _navAbout })
             {
                 b.Click += (s, e) => ShowPage(((NavButton)s).Index);
                 nav.Controls.Add(b);
@@ -301,10 +309,12 @@ namespace MmDvmPanel
             _pageCfg.Visible = index == 1;
             _pageCtl.Visible = index == 2;
             _pageData.Visible = index == 3;
+            _pageAbout.Visible = index == 4;
             _navDash.Active = index == 0;
             _navCfg.Active = index == 1;
             _navCtl.Active = index == 2;
             _navData.Active = index == 3;
+            _navAbout.Active = index == 4;
             if (index == 3) RefreshIdsInfo();
         }
 
@@ -480,6 +490,284 @@ namespace MmDvmPanel
             Controls.Add(_pageDash);
         }
 
+        // ---------- 关于 / 更新 ----------
+
+        void BuildAbout()
+        {
+            _pageAbout = new Panel { Dock = DockStyle.Fill, BackColor = Theme.Bg, Padding = new Padding(16), Visible = false };
+            var card = new Card { Dock = DockStyle.Fill };
+            AddCardTitle(card, "关于 MMDVM 控制台");
+
+            var lbl = new Label
+            {
+                ForeColor = Theme.Text,
+                Font = Theme.Ui(9.5F),
+                AutoSize = false,
+                Size = new Size(1010, 330),
+                Location = new Point(20, 44),
+                Text =
+                    "MMDVM 控制台  v" + AppVersion + "\r\n" +
+                    "构建日期：" + DateTime.Now.ToString("yyyy-MM-dd") + "　  运行环境：Windows / .NET Framework 4.8\r\n\r\n" +
+                    "这是什么\r\n" +
+                    "  MMDVMHost（20200630）的图形外壳：启动/停止主机、改配置、看通联记录与日志；串口可以是蓝牙 SPP 出来的虚拟串口，\r\n" +
+                    "  所以板子用蓝牙连着电脑也能跑。\r\n\r\n" +
+                    "主要功能\r\n" +
+                    "  · 仪表盘：连接状态、串口、频率、主服务器、通联记录、实时日志\r\n" +
+                    "  · 配置：呼号 / DMR ID / 串口 / 频率 / 主服务器下拉选 / 端口 / 密码，保存后重启生效\r\n" +
+                    "  · 服务器与数据：内置 28 台 Brandmeister 主机，可筛选、只看在线、62031 探测、填入配置；呼号库下载\r\n" +
+                    "  · 远程控制：切 DMR / Idle、锁定发射、启停进程\r\n" +
+                    "  · 自动识别串口、打开 ini、打开日志目录\r\n\r\n" +
+                    "更新服务器\r\n" +
+                    "  " + UpdateApi + "\r\n" +
+                    "  点「检查更新」直接问发布页，有新版本就在面板里下载并自动替换重启，不用自己去 GitHub 下载。\r\n\r\n" +
+                    "开源仓库\r\n" +
+                    "  " + ReleasesPage
+            };
+            card.Controls.Add(lbl);
+
+            int y = 396;
+            var btnCheck = Ui.Button("检查更新", Theme.Accent, Color.White, 118, 34);
+            btnCheck.Location = new Point(20, y);
+            btnCheck.Click += (s, e) => CheckUpdate();
+
+            var btnPage = Ui.Button("打开发布页", Theme.CardAlt, Theme.Text, 118, 34);
+            btnPage.Location = new Point(148, y);
+            btnPage.Click += (s, e) => OpenUrl(ReleasesPage);
+
+            var btnRepo = Ui.Button("打开仓库", Theme.CardAlt, Theme.Text, 108, 34);
+            btnRepo.Location = new Point(276, y);
+            btnRepo.Click += (s, e) => OpenUrl("https://github.com/" + UpdateRepo);
+
+            var btnCopy = Ui.Button("复制更新地址", Theme.CardAlt, Theme.Text, 128, 34);
+            btnCopy.Location = new Point(394, y);
+            btnCopy.Click += (s, e) =>
+            {
+                try { Clipboard.SetText(UpdateApi); Info("更新服务器地址已复制"); } catch { }
+            };
+
+            card.Controls.Add(btnCheck);
+            card.Controls.Add(btnPage);
+            card.Controls.Add(btnRepo);
+            card.Controls.Add(btnCopy);
+
+            _lblUpd = new Label
+            {
+                Text = "当前版本 v" + AppVersion + "，点「检查更新」查看有没有新版本。",
+                ForeColor = Theme.Muted,
+                Font = Theme.Ui(9F),
+                AutoSize = false,
+                Size = new Size(900, 26),
+                Location = new Point(20, y + 48)
+            };
+            card.Controls.Add(_lblUpd);
+
+            var note = new Label
+            {
+                Text = "说明：更新只替换 MMDVMHost 之外的这一个 exe，MMDVM.ini、MMDVMHost.exe、日志和呼号库都不动；\r\n" +
+                       "如果有新版主机需要一起换，发布页里会单独写出来。",
+                ForeColor = Theme.Muted,
+                Font = Theme.Ui(8.5F),
+                AutoSize = false,
+                Size = new Size(900, 48),
+                Location = new Point(20, y + 82)
+            };
+            card.Controls.Add(note);
+
+            _pageAbout.Controls.Add(card);
+            Controls.Add(_pageAbout);
+        }
+
+        void OpenUrl(string url)
+        {
+            try { Process.Start(new ProcessStartInfo(url) { UseShellExecute = true }); }
+            catch (Exception ex) { Warn("打不开链接：" + ex.Message); }
+        }
+
+        void UpdText(string text, Color color)
+        {
+            if (_lblUpd == null) return;
+            _lblUpd.Text = text;
+            _lblUpd.ForeColor = color;
+        }
+
+        void CheckUpdate()
+        {
+            UpdText("正在连接更新服务器…", Theme.Muted);
+            var t = new Thread(() =>
+            {
+                try
+                {
+                    try { ServicePointManager.SecurityProtocol |= (SecurityProtocolType)3072; } catch { }
+                    string tag, body = "", exeUrl = "";
+                    try
+                    {
+                        string json;
+                        using (var wc = new WebClient())
+                        {
+                            wc.Headers.Add("User-Agent", "MMDVMPanel");
+                            wc.Headers.Add("Accept", "application/vnd.github+json");
+                            json = wc.DownloadString(UpdateApi);
+                        }
+                        var mTag = Regex.Match(json, "\"tag_name\"\\s*:\\s*\"([^\"]+)\"");
+                        if (!mTag.Success) throw new Exception("发布页没有版本号");
+                        tag = mTag.Groups[1].Value;
+                        var mExe = Regex.Match(json, "\"browser_download_url\"\\s*:\\s*\"([^\"]+\\.exe)\"");
+                        exeUrl = mExe.Success ? mExe.Groups[1].Value : "";
+                        var mBody = Regex.Match(json, "\"body\"\\s*:\\s*\"((?:\\\\.|[^\"\\\\])*)\"");
+                        body = mBody.Success ? Unescape(mBody.Groups[1].Value) : "";
+                    }
+                    catch (Exception apiErr)
+                    {
+                        tag = LatestTagByRedirect();
+                        exeUrl = "https://github.com/" + UpdateRepo + "/releases/download/" + tag + "/MMDVMPanel.exe";
+                        body = "（更新接口暂时不可用：" + apiErr.Message + "；已从发布页读到版本号，详细说明见发布页）";
+                        Invoke((MethodInvoker)(() => Info("更新接口不可用，改走发布页跳转：" + apiErr.Message)));
+                    }
+
+                    string latest = tag.TrimStart('v', 'V');
+                    if (body.Length > 1200) body = body.Substring(0, 1200) + "…";
+
+                    if (CompareVer(latest, AppVersion) <= 0)
+                    {
+                        Invoke((MethodInvoker)(() =>
+                        {
+                            UpdText("已是最新版本 v" + AppVersion + "（更新服务器上也是这个版本）", Theme.Green);
+                            MessageBox.Show(this, "当前版本 v" + AppVersion + "，已经是最新的了。", "检查更新",
+                                MessageBoxButtons.OK, MessageBoxIcon.Information);
+                        }));
+                        return;
+                    }
+
+                    Invoke((MethodInvoker)(() =>
+                    {
+                        UpdText("发现新版本 " + tag, Theme.Accent);
+                        string msg = "当前版本：v" + AppVersion + "\r\n最新版本：" + tag + "\r\n\r\n" + body +
+                                     "\r\n\r\n是否现在下载并更新？更新时面板会自动关闭，替换完成后自动重新打开。";
+                        var r = MessageBox.Show(this, msg, "发现新版本 " + tag, MessageBoxButtons.YesNo, MessageBoxIcon.Question);
+                        if (r != DialogResult.Yes) return;
+                        if (exeUrl.Length == 0) { Warn("这个版本没有带 exe"); return; }
+                        DoSelfUpdate(exeUrl, tag);
+                    }));
+                }
+                catch (Exception ex)
+                {
+                    Invoke((MethodInvoker)(() =>
+                    {
+                        UpdText("检查更新失败：" + ex.Message, Theme.Red);
+                        MessageBox.Show(this, "连不上更新服务器：\r\n" + ex.Message + "\r\n\r\n可以点「打开发布页」手动下载。",
+                            "检查更新失败", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    }));
+                }
+            });
+            t.IsBackground = true;
+            t.Start();
+        }
+
+        static string Unescape(string s)
+        {
+            return s.Replace("\\r\\n", "\r\n").Replace("\\n", "\n").Replace("\\t", "\t").Replace("\\\"", "\"");
+        }
+
+        // 接口被限流（403）时，用发布页的 /releases/latest 跳转地址取版本号
+        static string LatestTagByRedirect()
+        {
+            var req = (HttpWebRequest)WebRequest.Create(ReleasesPage + "/latest");
+            req.AllowAutoRedirect = true;
+            req.UserAgent = "MMDVMPanel";
+            req.Timeout = 15000;
+            using (var resp = (HttpWebResponse)req.GetResponse())
+            {
+                string u = resp.ResponseUri.AbsoluteUri;
+                int i = u.LastIndexOf("/tag/");
+                if (i < 0) throw new Exception("发布页跳转里没有版本号");
+                return u.Substring(i + 5).Trim('/');
+            }
+        }
+
+        static int CompareVer(string a, string b)
+        {
+            string[] x = Regex.Split(a, "[^0-9]+");
+            string[] y = Regex.Split(b, "[^0-9]+");
+            int n = Math.Max(x.Length, y.Length);
+            for (int i = 0; i < n; i++)
+            {
+                int p = 0, q = 0;
+                if (i < x.Length) int.TryParse(x[i], out p);
+                if (i < y.Length) int.TryParse(y[i], out q);
+                if (p != q) return p > q ? 1 : -1;
+            }
+            return 0;
+        }
+
+        void DoSelfUpdate(string url, string tag)
+        {
+            try
+            {
+                string target = Application.ExecutablePath;
+                string tmp = Path.Combine(Path.GetTempPath(), "MMDVMPanel-" + tag + ".exe");
+                UpdText("正在下载 " + tag + " …", Theme.Accent);
+                Info("开始下载更新 " + tag);
+
+                var wc = new WebClient();
+                wc.Headers.Add("User-Agent", "MMDVMPanel");
+                wc.DownloadProgressChanged += (s, e) =>
+                {
+                    try { UpdText(string.Format("正在下载 {0} … {1}%", tag, e.ProgressPercentage), Theme.Accent); }
+                    catch { }
+                };
+                wc.DownloadFileCompleted += (s, e) =>
+                {
+                    if (e.Error != null)
+                    {
+                        Invoke((MethodInvoker)(() =>
+                        {
+                            UpdText("下载失败：" + e.Error.Message, Theme.Red);
+                            Warn("下载更新失败：" + e.Error.Message);
+                        }));
+                        return;
+                    }
+                    try
+                    {
+                        var fi = new FileInfo(tmp);
+                        if (fi.Length < 20000) throw new Exception("下载到的文件不对（" + fi.Length + " 字节）");
+                        string bat = Path.Combine(Path.GetTempPath(), "mmdvm-panel-update.cmd");
+                        string cmd =
+                            "@echo off\r\n" +
+                            "timeout /t 3 /nobreak >nul\r\n" +
+                            ":retry\r\n" +
+                            "copy /y \"" + tmp + "\" \"" + target + "\" >nul 2>&1\r\n" +
+                            "if errorlevel 1 (\r\n" +
+                            "  timeout /t 2 /nobreak >nul\r\n" +
+                            "  goto retry\r\n" +
+                            ")\r\n" +
+                            "start \"\" \"" + target + "\"\r\n" +
+                            "del \"%~f0\" >nul 2>&1\r\n";
+                        File.WriteAllText(bat, cmd, Encoding.Default);
+                        Process.Start(new ProcessStartInfo("cmd.exe", "/c \"" + bat + "\"")
+                        {
+                            CreateNoWindow = true,
+                            UseShellExecute = false,
+                            WindowStyle = ProcessWindowStyle.Hidden
+                        });
+                        Invoke((MethodInvoker)(() => Application.Exit()));
+                    }
+                    catch (Exception ex)
+                    {
+                        Invoke((MethodInvoker)(() =>
+                        {
+                            UpdText("更新失败：" + ex.Message, Theme.Red);
+                            Warn("更新失败：" + ex.Message + "，可点「打开发布页」手动下载");
+                        }));
+                    }
+                };
+                wc.DownloadFileAsync(new Uri(url), tmp);
+            }
+            catch (Exception ex)
+            {
+                UpdText("更新失败：" + ex.Message, Theme.Red);
+                Warn("更新失败：" + ex.Message);
+            }
+        }
         void BuildConfig()
         {
             _pageCfg = new Panel { Dock = DockStyle.Fill, BackColor = Theme.Bg, Padding = new Padding(16), Visible = false };

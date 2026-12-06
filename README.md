@@ -14,6 +14,14 @@
 - **修掉告警**：原版 `Display=None` 仍会打印 `No valid display found, disabling`，本版改为仅在实际配置了无效显示类型时才告警
 - **ID 库**：附带 `DMRIds.dat` 生成方法，31.9 万条呼号
 
+## 在线更新（v1.10 起）
+
+面板和手机 App 都内置了更新检查，不用每次都来 GitHub 找：
+
+- **PC 面板**：顶部「关于 / 更新」页 → 「检查更新」，有新版本直接在面板里下载，自动替换 exe 并重新打开；MMDVM.ini、MMDVMHost.exe、日志、呼号库都不动
+- **手机 App**：主界面「关于」→ 「检查更新」，有新版本直接用系统下载器下到「下载」目录并弹出安装
+- 更新源：https://api.github.com/repos/jjay436/mmdvm-bluetooth-console/releases/latest；接口被限流（403）时自动改走发布页跳转取版本号
+
 ## 快速开始
 
 1. 系统蓝牙里配对 MMDVM 热点板，记下设备管理器 → 端口里的 `蓝牙链接上的标准串行 (COMx)`
