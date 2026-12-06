@@ -14,13 +14,17 @@
 - **修掉告警**：原版 `Display=None` 仍会打印 `No valid display found, disabling`，本版改为仅在实际配置了无效显示类型时才告警
 - **ID 库**：附带 `DMRIds.dat` 生成方法，31.9 万条呼号
 
-## 在线更新（v1.10 起）
+## 在线更新（v1.10 起，v1.11 起改为按组件增量更新）
 
 面板和手机 App 都内置了更新检查，不用每次都来 GitHub 找：
 
-- **PC 面板**：顶部「关于 / 更新」页 → 「检查更新」，有新版本直接在面板里下载，自动替换 exe 并重新打开；MMDVM.ini、MMDVMHost.exe、日志、呼号库都不动
-- **手机 App**：主界面「关于」→ 「检查更新」，有新版本直接用系统下载器下到「下载」目录并弹出安装
-- 更新源：https://api.github.com/repos/jjay436/mmdvm-bluetooth-console/releases/latest；接口被限流（403）时自动改走发布页跳转取版本号
+- **PC 面板**：「关于 / 更新」→「检查更新」，按发布页的 `update-manifest.json` 逐个比对文件的 SHA256：
+  - 只有真正变了的文件才下载替换；`MMDVM.ini`、日志、自己的呼号库永远不覆盖
+  - 本机缺文件（主机、服务器表、呼号库）会自动补上，等于顺手修复
+  - 替换完面板自动重启；取消则一个文件都不动
+- **PC 一次装好**：发布页的 `MMDVM-Panel-v1.11-full.zip` 是完整包（面板 + 主机 + 配置模板 + 28 台服务器 + 呼号库 + 说明），解压双击就能跑
+- **手机 App**：主界面「关于」→「检查更新」，有新版直接用系统下载器下载并弹出安装器
+- 更新源：`https://github.com/jjay436/mmdvm-bluetooth-console/releases/latest/download/update-manifest.json`（资产直链，不占 GitHub 接口额度）；接口被限流时也能正常更新
 
 ## 快速开始
 

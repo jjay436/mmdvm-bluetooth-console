@@ -97,10 +97,20 @@ namespace MmDvmPanel
         NavButton _navDash, _navCfg, _navCtl, _navData, _navAbout;
         Panel _pageDash, _pageCfg, _pageCtl, _pageData, _pageAbout;
         Label _lblUpd;
-        const string AppVersion = "1.10";
+        string _pkgUrl = "";
+        string _manVer = "";
+        const string AppVersion = "1.11";
         const string UpdateRepo = "jjay436/mmdvm-bluetooth-console";
         const string UpdateApi = "https://api.github.com/repos/" + UpdateRepo + "/releases/latest";
         const string ReleasesPage = "https://github.com/" + UpdateRepo + "/releases";
+
+        // 在线更新用的组件信息（来自发布页的 update-manifest.json）
+        class UpdFile
+        {
+            public string Name = "", Sha = "", Url = "", Where = "base";
+            public long Size;
+            public bool IfMissing;
+        }
 
         // 数据页：服务器列表 + BM 数据
         DataGridView _gridSrv;
@@ -519,7 +529,9 @@ namespace MmDvmPanel
                     "  · 自动识别串口、打开 ini、打开日志目录\r\n\r\n" +
                     "更新服务器\r\n" +
                     "  " + UpdateApi + "\r\n" +
-                    "  点「检查更新」直接问发布页，有新版本就在面板里下载并自动替换重启，不用自己去 GitHub 下载。\r\n\r\n" +
+                    "  点「检查更新」直接问发布页，按文件清单比对：只有真正变了的文件才下载替换，MMDVM.ini 和日志永远不动；\r\n" +
+                    "  目录里缺文件（主机、服务器表、呼号库）时会自动补上。\r\n" +
+                    "  发布页同时有「完整包」压缩包，解压即用，适合新电脑第一次装。\r\n\r\n" +
                     "开源仓库\r\n" +
                     "  " + ReleasesPage
             };
@@ -545,10 +557,19 @@ namespace MmDvmPanel
                 try { Clipboard.SetText(UpdateApi); Info("更新服务器地址已复制"); } catch { }
             };
 
+            var btnPkg = Ui.Button("下载完整包", Theme.CardAlt, Theme.Text, 118, 34);
+            btnPkg.Location = new Point(532, y);
+            btnPkg.Click += (s, e) =>
+            {
+                string u = _pkgUrl.Length > 0 ? _pkgUrl : ReleasesPage + "/latest";
+                OpenUrl(u);
+            };
+
             card.Controls.Add(btnCheck);
             card.Controls.Add(btnPage);
             card.Controls.Add(btnRepo);
             card.Controls.Add(btnCopy);
+            card.Controls.Add(btnPkg);
 
             _lblUpd = new Label
             {
@@ -563,8 +584,8 @@ namespace MmDvmPanel
 
             var note = new Label
             {
-                Text = "说明：更新只替换 MMDVMHost 之外的这一个 exe，MMDVM.ini、MMDVMHost.exe、日志和呼号库都不动；\r\n" +
-                       "如果有新版主机需要一起换，发布页里会单独写出来。",
+                Text = "说明：更新按文件清单比对，只替换真正变了的文件；MMDVM.ini、日志、你自己的呼号库都不会被覆盖；\r\n" +
+                       "目录里缺主机或数据文件时会自动补齐。新电脑首次安装建议直接用发布页的「完整包」。",
                 ForeColor = Theme.Muted,
                 Font = Theme.Ui(8.5F),
                 AutoSize = false,
@@ -598,7 +619,15 @@ namespace MmDvmPanel
                 try
                 {
                     try { ServicePointManager.SecurityProtocol |= (SecurityProtocolType)3072; } catch { }
-                    string tag, body = "", exeUrl = "";
+                    string tag = "", body = "";
+                    var files = new List<UpdFile>();
+
+                    // 1) 先读组件清单：走发布页资产直链，不占用接口额度，也不怕被限流
+                    string manUrl = "https://github.com/" + UpdateRepo + "/releases/latest/download/update-manifest.json";
+                    try { LoadManifest(manUrl, files); }
+                    catch (Exception me) { Invoke((MethodInvoker)(() => Info("组件清单暂时读不到：" + me.Message))); }
+
+                    // 2) 顺手取一下版本说明（拿不到也不影响更新）
                     try
                     {
                         string json;
@@ -608,45 +637,68 @@ namespace MmDvmPanel
                             wc.Headers.Add("Accept", "application/vnd.github+json");
                             json = wc.DownloadString(UpdateApi);
                         }
-                        var mTag = Regex.Match(json, "\"tag_name\"\\s*:\\s*\"([^\"]+)\"");
-                        if (!mTag.Success) throw new Exception("发布页没有版本号");
-                        tag = mTag.Groups[1].Value;
-                        var mExe = Regex.Match(json, "\"browser_download_url\"\\s*:\\s*\"([^\"]+\\.exe)\"");
-                        exeUrl = mExe.Success ? mExe.Groups[1].Value : "";
                         var mBody = Regex.Match(json, "\"body\"\\s*:\\s*\"((?:\\\\.|[^\"\\\\])*)\"");
                         body = mBody.Success ? Unescape(mBody.Groups[1].Value) : "";
+                        if (files.Count == 0)
+                        {
+                            var mTag = Regex.Match(json, "\"tag_name\"\\s*:\\s*\"([^\"]+)\"");
+                            if (mTag.Success) tag = mTag.Groups[1].Value;
+                        }
                     }
-                    catch (Exception apiErr)
+                    catch { }
+
+                    // 3) 清单没读到就退回单文件更新（只换面板 exe）
+                    if (files.Count > 0)
                     {
-                        tag = LatestTagByRedirect();
-                        exeUrl = "https://github.com/" + UpdateRepo + "/releases/download/" + tag + "/MMDVMPanel.exe";
-                        body = "（更新接口暂时不可用：" + apiErr.Message + "；已从发布页读到版本号，详细说明见发布页）";
-                        Invoke((MethodInvoker)(() => Info("更新接口不可用，改走发布页跳转：" + apiErr.Message)));
+                        if (_manVer.Length > 0) tag = "v" + _manVer;
+                    }
+                    else
+                    {
+                        if (tag.Length == 0) tag = LatestTagByRedirect();
+                        var f1 = new UpdFile();
+                        f1.Name = "MMDVMPanel.exe";
+                        f1.Url = "https://github.com/" + UpdateRepo + "/releases/download/" + tag + "/MMDVMPanel.exe";
+                        f1.Where = "app"; f1.Size = 20000;
+                        files.Add(f1);
+                        Invoke((MethodInvoker)(() => Info("没读到组件清单，改为只更新面板 exe")));
                     }
 
                     string latest = tag.TrimStart('v', 'V');
                     if (body.Length > 1200) body = body.Substring(0, 1200) + "…";
 
-                    if (CompareVer(latest, AppVersion) <= 0)
+                    // 逐个文件比对：缺失或哈希不同才需要更新
+                    var need = new List<UpdFile>();
+                    foreach (var f in files)
+                        if (NeedUpdate(f)) need.Add(f);
+
+                    if (need.Count == 0)
                     {
                         Invoke((MethodInvoker)(() =>
                         {
-                            UpdText("已是最新版本 v" + AppVersion + "（更新服务器上也是这个版本）", Theme.Green);
-                            MessageBox.Show(this, "当前版本 v" + AppVersion + "，已经是最新的了。", "检查更新",
-                                MessageBoxButtons.OK, MessageBoxIcon.Information);
+                            UpdText("已是最新版本 v" + AppVersion + "（全部 " + files.Count + " 个组件都与服务器一致）", Theme.Green);
+                            MessageBox.Show(this, "当前版本 v" + AppVersion + "，已经是最新的了。\r\n" +
+                                "面板、主机、服务器表、呼号库等 " + files.Count + " 个组件都与服务器一致。",
+                                "检查更新", MessageBoxButtons.OK, MessageBoxIcon.Information);
                         }));
                         return;
                     }
 
                     Invoke((MethodInvoker)(() =>
                     {
-                        UpdText("发现新版本 " + tag, Theme.Accent);
-                        string msg = "当前版本：v" + AppVersion + "\r\n最新版本：" + tag + "\r\n\r\n" + body +
-                                     "\r\n\r\n是否现在下载并更新？更新时面板会自动关闭，替换完成后自动重新打开。";
-                        var r = MessageBox.Show(this, msg, "发现新版本 " + tag, MessageBoxButtons.YesNo, MessageBoxIcon.Question);
+                        bool sameVer = CompareVer(latest, AppVersion) <= 0;
+                        UpdText((sameVer ? "组件校验：需要修复/更新 " : "发现 " + tag + "：需要更新 ") + need.Count + " 个文件", Theme.Accent);
+                        string list = "";
+                        foreach (var f in need) list += "  · " + f.Name + (File.Exists(Path.Combine(LocalBase(f), f.Name)) ? "" : "（缺失，将补上）") + "\r\n";
+                        string head = sameVer
+                            ? "版本：v" + AppVersion + "（与服务器同版本，个别文件不一致）\r\n\r\n"
+                            : "当前版本：v" + AppVersion + "\r\n最新版本：" + tag + "\r\n\r\n" + (body.Length > 0 ? body + "\r\n\r\n" : "");
+                        string msg = head +
+                                     "需要更新 " + need.Count + " 个文件：\r\n" + list +
+                                     "\r\n其余文件保持原样，MMDVM.ini 和日志不会被覆盖。\r\n" +
+                                     "是否现在下载并更新？面板会自动关闭，替换完成后自动重开。";
+                        var r = MessageBox.Show(this, msg, sameVer ? "组件需要更新" : "发现新版本 " + tag, MessageBoxButtons.YesNo, MessageBoxIcon.Question);
                         if (r != DialogResult.Yes) return;
-                        if (exeUrl.Length == 0) { Warn("这个版本没有带 exe"); return; }
-                        DoSelfUpdate(exeUrl, tag);
+                        DoBatchUpdate(need, tag);
                     }));
                 }
                 catch (Exception ex)
@@ -654,13 +706,92 @@ namespace MmDvmPanel
                     Invoke((MethodInvoker)(() =>
                     {
                         UpdText("检查更新失败：" + ex.Message, Theme.Red);
-                        MessageBox.Show(this, "连不上更新服务器：\r\n" + ex.Message + "\r\n\r\n可以点「打开发布页」手动下载。",
+                        MessageBox.Show(this, "连不上更新服务器：\r\n" + ex.Message + "\r\n\r\n可以点「下载完整包」或「打开发布页」手动下载。",
                             "检查更新失败", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                     }));
                 }
             });
             t.IsBackground = true;
             t.Start();
+        }
+
+        // 从发布页 JSON 里按文件名后缀找资产下载地址
+        static string AssetUrl(string json, string suffix)
+        {
+            foreach (Match m in Regex.Matches(json, "\"browser_download_url\"\\s*:\\s*\"([^\"]+)\""))
+            {
+                string u = m.Groups[1].Value;
+                if (u.EndsWith(suffix, StringComparison.OrdinalIgnoreCase)) return u;
+            }
+            return "";
+        }
+
+        // 读取 update-manifest.json：{version, package, files:[{name,sha256,size,mode,where,url}]}
+        void LoadManifest(string url, List<UpdFile> list)
+        {
+            string txt;
+            using (var wc = new WebClient())
+            {
+                wc.Headers.Add("User-Agent", "MMDVMPanel");
+                txt = wc.DownloadString(url);
+            }
+            var mPkg = Regex.Match(txt, "\"package\"\\s*:\\s*\"([^\"]+)\"");
+            if (mPkg.Success) _pkgUrl = mPkg.Groups[1].Value;
+            var mVer = Regex.Match(txt, "\"version\"\\s*:\\s*\"([^\"]+)\"");
+            if (mVer.Success) _manVer = mVer.Groups[1].Value;
+
+            foreach (string chunk in Regex.Split(txt, "\\},\\s*\\{"))
+            {
+                var mn = Regex.Match(chunk, "\"name\"\\s*:\\s*\"([^\"]+)\"");
+                if (!mn.Success) continue;
+                var f = new UpdFile();
+                f.Name = mn.Groups[1].Value;
+                var ms = Regex.Match(chunk, "\"sha256\"\\s*:\\s*\"([0-9a-fA-F]*)\"");
+                f.Sha = ms.Success ? ms.Groups[1].Value.ToUpperInvariant() : "";
+                var mu = Regex.Match(chunk, "\"url\"\\s*:\\s*\"([^\"]+)\"");
+                f.Url = mu.Success ? mu.Groups[1].Value : "";
+                var mz = Regex.Match(chunk, "\"size\"\\s*:\\s*(\\d+)");
+                long z = 0;
+                if (mz.Success) long.TryParse(mz.Groups[1].Value, out z);
+                f.Size = z;
+                var mw = Regex.Match(chunk, "\"where\"\\s*:\\s*\"([^\"]+)\"");
+                f.Where = mw.Success ? mw.Groups[1].Value : "base";
+                var mm = Regex.Match(chunk, "\"mode\"\\s*:\\s*\"([^\"]+)\"");
+                f.IfMissing = mm.Success && mm.Groups[1].Value == "ifmissing";
+                if (f.Url.Length > 0) list.Add(f);
+            }
+        }
+
+        string LocalBase(UpdFile f)
+        {
+            if (f.Where == "app") return Path.GetDirectoryName(Application.ExecutablePath);
+            return _baseDir;
+        }
+
+        // 该文件是否需要更新：不存在→要；只补缺失的（ifmissing）→存在就不动；否则比哈希
+        bool NeedUpdate(UpdFile f)
+        {
+            string p = Path.Combine(LocalBase(f), f.Name);
+            if (!File.Exists(p)) return true;
+            if (f.IfMissing) return false;
+            if (f.Sha.Length == 0) return false;
+            return Sha256OfFile(p) != f.Sha;
+        }
+
+        static string Sha256OfFile(string path)
+        {
+            try
+            {
+                using (var sha = new System.Security.Cryptography.SHA256Managed())
+                using (var fs = File.OpenRead(path))
+                {
+                    byte[] h = sha.ComputeHash(fs);
+                    var sb = new StringBuilder();
+                    foreach (byte b in h) sb.Append(b.ToString("X2"));
+                    return sb.ToString();
+                }
+            }
+            catch { return ""; }
         }
 
         static string Unescape(string s)
@@ -699,73 +830,72 @@ namespace MmDvmPanel
             return 0;
         }
 
-        void DoSelfUpdate(string url, string tag)
+        void DoBatchUpdate(List<UpdFile> need, string tag)
         {
             try
             {
-                string target = Application.ExecutablePath;
-                string tmp = Path.Combine(Path.GetTempPath(), "MMDVMPanel-" + tag + ".exe");
-                UpdText("正在下载 " + tag + " …", Theme.Accent);
-                Info("开始下载更新 " + tag);
+                string stage = Path.Combine(Path.GetTempPath(), "mmdvm-upd-" + tag);
+                try { if (Directory.Exists(stage)) Directory.Delete(stage, true); } catch { }
+                Directory.CreateDirectory(stage);
+                Info("开始更新 " + tag + "，共 " + need.Count + " 个文件");
 
                 var wc = new WebClient();
                 wc.Headers.Add("User-Agent", "MMDVMPanel");
-                wc.DownloadProgressChanged += (s, e) =>
+
+                int i = 0;
+                foreach (var f in need)
                 {
-                    try { UpdText(string.Format("正在下载 {0} … {1}%", tag, e.ProgressPercentage), Theme.Accent); }
-                    catch { }
-                };
-                wc.DownloadFileCompleted += (s, e) =>
+                    i++;
+                    UpdText(string.Format("正在下载 {0}（{1}/{2}）…", f.Name, i, need.Count), Theme.Accent);
+                    string dest = Path.Combine(stage, f.Name);
+                    wc.DownloadFile(f.Url, dest);
+                    var fi = new FileInfo(dest);
+                    if (f.Size > 0 && fi.Length != f.Size)
+                        throw new Exception(f.Name + " 大小不对（" + fi.Length + " 字节，应为 " + f.Size + "）");
+                    Info("已下载 " + f.Name + "（" + fi.Length + " 字节）");
+                }
+
+                // 生成替换脚本：只覆盖这次需要更新的文件，其余不动
+                string target = Application.ExecutablePath;
+                string bat = Path.Combine(Path.GetTempPath(), "mmdvm-panel-update.cmd");
+                var sb = new StringBuilder();
+                sb.Append("@echo off\r\n");
+                sb.Append("timeout /t 3 /nobreak >nul\r\n");
+                int k = 0;
+                foreach (var f in need)
                 {
-                    if (e.Error != null)
-                    {
-                        Invoke((MethodInvoker)(() =>
-                        {
-                            UpdText("下载失败：" + e.Error.Message, Theme.Red);
-                            Warn("下载更新失败：" + e.Error.Message);
-                        }));
-                        return;
-                    }
-                    try
-                    {
-                        var fi = new FileInfo(tmp);
-                        if (fi.Length < 20000) throw new Exception("下载到的文件不对（" + fi.Length + " 字节）");
-                        string bat = Path.Combine(Path.GetTempPath(), "mmdvm-panel-update.cmd");
-                        string cmd =
-                            "@echo off\r\n" +
-                            "timeout /t 3 /nobreak >nul\r\n" +
-                            ":retry\r\n" +
-                            "copy /y \"" + tmp + "\" \"" + target + "\" >nul 2>&1\r\n" +
-                            "if errorlevel 1 (\r\n" +
-                            "  timeout /t 2 /nobreak >nul\r\n" +
-                            "  goto retry\r\n" +
-                            ")\r\n" +
-                            "start \"\" \"" + target + "\"\r\n" +
-                            "del \"%~f0\" >nul 2>&1\r\n";
-                        File.WriteAllText(bat, cmd, Encoding.Default);
-                        Process.Start(new ProcessStartInfo("cmd.exe", "/c \"" + bat + "\"")
-                        {
-                            CreateNoWindow = true,
-                            UseShellExecute = false,
-                            WindowStyle = ProcessWindowStyle.Hidden
-                        });
-                        Invoke((MethodInvoker)(() => Application.Exit()));
-                    }
-                    catch (Exception ex)
-                    {
-                        Invoke((MethodInvoker)(() =>
-                        {
-                            UpdText("更新失败：" + ex.Message, Theme.Red);
-                            Warn("更新失败：" + ex.Message + "，可点「打开发布页」手动下载");
-                        }));
-                    }
-                };
-                wc.DownloadFileAsync(new Uri(url), tmp);
+                    k++;
+                    string src = Path.Combine(stage, f.Name);
+                    string dst = Path.Combine(LocalBase(f), f.Name);
+                    sb.Append("set t" + k + "=0\r\n");
+                    sb.Append(":r" + k + "\r\n");
+                    sb.Append("copy /y \"" + src + "\" \"" + dst + "\" >nul 2>&1\r\n");
+                    sb.Append("if not errorlevel 1 goto ok" + k + "\r\n");
+                    sb.Append("set /a t" + k + "=t" + k + "+1\r\n");
+                    sb.Append("if %t" + k + "% lss 12 (\r\n  timeout /t 1 /nobreak >nul\r\n  goto r" + k + "\r\n)\r\n");
+                    sb.Append(":ok" + k + "\r\n");
+                }
+                sb.Append("start \"\" \"" + target + "\"\r\n");
+                sb.Append("rmdir /s /q \"" + stage + "\" >nul 2>&1\r\n");
+                sb.Append("del \"%~f0\" >nul 2>&1\r\n");
+                File.WriteAllText(bat, sb.ToString(), Encoding.Default);
+
+                Process.Start(new ProcessStartInfo("cmd.exe", "/c \"" + bat + "\"")
+                {
+                    CreateNoWindow = true,
+                    UseShellExecute = false,
+                    WindowStyle = ProcessWindowStyle.Hidden
+                });
+                UpdText("下载完成，正在替换 " + need.Count + " 个文件并重启…", Theme.Green);
+                Invoke((MethodInvoker)(() => Application.Exit()));
             }
             catch (Exception ex)
             {
-                UpdText("更新失败：" + ex.Message, Theme.Red);
-                Warn("更新失败：" + ex.Message);
+                Invoke((MethodInvoker)(() =>
+                {
+                    UpdText("更新失败：" + ex.Message, Theme.Red);
+                    Warn("更新失败：" + ex.Message + "\r\n可以点「下载完整包」或「打开发布页」手动下载。");
+                }));
             }
         }
         void BuildConfig()
