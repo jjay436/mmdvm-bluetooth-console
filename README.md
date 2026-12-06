@@ -14,6 +14,15 @@
 - **修掉告警**：原版 `Display=None` 仍会打印 `No valid display found, disabling`，本版改为仅在实际配置了无效显示类型时才告警
 - **ID 库**：附带 `DMRIds.dat` 生成方法，31.9 万条呼号
 
+## 单文件打包（v1.12 起）
+
+`MMDVMPanel.exe` 一个文件就是全部：`MMDVMHost.exe` 和默认 `MMDVM.ini` / `servers.csv` 都内嵌在 exe 里。
+
+- 首次启动把主机释放到 `%LOCALAPPDATA%\MMDVM控制台\bin\MMDVMHost.exe`（大小一致就不重写），控制台用它启动主机，工作目录仍是 exe 所在目录，日志和 ini 都在那；
+- 目录里已经存在 `MMDVMHost.exe`（老布局）时优先用原来那个，不会多出一份；
+- 缺 `MMDVM.ini` / `servers.csv` 时自动生成，第一次打开就能直接填参数；
+- 重新编译用 `panel/build.ps1`，它会把上层的 `MMDVMHost.exe` 和 `panel/MMDVM.ini.template` 当资源打进去。
+
 ## 在线更新（v1.10 起，v1.11 起改为按组件增量更新）
 
 面板和手机 App 都内置了更新检查，不用每次都来 GitHub 找：

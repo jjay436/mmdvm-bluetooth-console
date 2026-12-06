@@ -1,0 +1,298 @@
+[General]
+Callsign=
+Id=0
+Timeout=180
+Duplex=1
+# ModeHang=10
+RFModeHang=10
+NetModeHang=3
+Display=None
+Daemon=0
+
+[Info]
+RXFrequency=434350000
+TXFrequency=434300000
+Power=1
+Latitude=0.0
+Longitude=0.0
+Height=0
+Location=Nowhere
+Description=Multi-Mode Repeater
+URL=www.google.co.uk
+
+[Log]
+# Logging levels, 0=No logging
+DisplayLevel=1
+FileLevel=2
+FilePath=.
+FileRoot=MMDVM
+
+[CW Id]
+Enable=0
+Time=1
+# Callsign=
+
+[DMR Id Lookup]
+File=DMRIds.dat
+Time=24
+
+[NXDN Id Lookup]
+File=NXDN.csv
+Time=24
+
+[Modem]
+# 蓝牙连接（MMDVM_HS, MAC C8:47:80:5E:F4:78）—— 已在本机验证可用
+# 必须写完整路径 \\.\COMxx；只写 COM8 会报 Cannot open device - COM8, err=0002
+# 端口号以 设备管理器 > 端口 > "蓝牙链接上的标准串行 (COMx)" 为准，重新配对后可能变化
+Port=COM8
+# 改用 USB（CH340）时，把上面改成：Port=\\.\COM11
+Protocol=uart
+Baud=115200
+# Address=0x22
+TXInvert=1
+RXInvert=0
+PTTInvert=0
+TXDelay=100
+RXOffset=0
+TXOffset=0
+DMRDelay=0
+RXLevel=50
+TXLevel=50
+RXDCOffset=0
+TXDCOffset=0
+RFLevel=100
+# CWIdTXLevel=50
+# D-StarTXLevel=50
+# DMRTXLevel=50
+# YSFTXLevel=50
+# P25TXLevel=50
+# NXDNTXLevel=50
+# POCSAGTXLevel=50
+# FMTXLevel=50
+# RSSIMappingFile=RSSI.dat
+Trace=0
+Debug=0
+
+[Transparent Data]
+Enable=0
+RemoteAddress=127.0.0.1
+RemotePort=40094
+LocalPort=40095
+# SendFrameType=0
+
+[UMP]
+Enable=0
+# Port=\\.\COM11
+Port=/dev/ttyACM1
+
+[D-Star]
+Enable=1
+Module=C
+SelfOnly=0
+AckReply=1
+AckTime=750
+AckMessage=0
+ErrorReply=1
+RemoteGateway=0
+# ModeHang=10
+
+[DMR]
+Enable=1
+Beacons=0
+BeaconInterval=60
+BeaconDuration=3
+ColorCode=1
+SelfOnly=0
+EmbeddedLCOnly=0
+DumpTAData=1
+# Prefixes=234,235
+# Slot1TGWhiteList=
+# Slot2TGWhiteList=
+CallHang=3
+TXHang=4
+# ModeHang=10
+# OVCM Values, 0=off, 1=rx_on, 2=tx_on, 3=both_on
+# OVCM=0
+
+[System Fusion]
+Enable=0
+LowDeviation=0
+SelfOnly=0
+TXHang=4
+#DGID=1
+RemoteGateway=0
+# ModeHang=10
+
+[P25]
+Enable=0
+NAC=293
+SelfOnly=0
+OverrideUIDCheck=0
+RemoteGateway=0
+# ModeHang=10
+
+[NXDN]
+Enable=0
+RAN=1
+SelfOnly=0
+RemoteGateway=0
+# ModeHang=10
+
+[POCSAG]
+Enable=0
+Frequency=439987500
+
+[FM]
+Enable=0
+Callsign=BI7JTA
+CallsignSpeed=20
+CallsignFrequency=1000
+CallsignTime=10
+CallsignHoldoff=0
+CallsignHighLevel=50
+CallsignLowLevel=20
+CallsignAtStart=1
+CallsignAtEnd=1
+CallsignAtLatch=0
+RFAck=K
+ExtAck=N
+AckSpeed=20
+AckFrequency=1750
+AckMinTime=4
+AckDelay=1000
+AckLevel=50
+# Timeout=180
+TimeoutLevel=80
+CTCSSFrequency=88.5
+#CTCSSFrequency=0
+CTCSSThreshold=30
+#CTCSSLevel=20
+CTCSSLevel=20
+KerchunkTime=0
+HangTime=7
+UseCOS=1
+COSInvert=0
+RFAudioBoost=1
+MaxDevLevel=90
+ExtAudioBoost=1
+
+[D-Star Network]
+Enable=1
+GatewayAddress=127.0.0.1
+GatewayPort=20010
+LocalPort=20011
+# ModeHang=3
+Debug=0
+
+[DMR Network]
+Enable=1
+Address=4602.master.brandmeister.network
+Port=62031
+Jitter=360
+# Local=62032
+Password=
+# Options=
+Slot1=1
+Slot2=1
+# ModeHang=3
+Debug=0
+
+[System Fusion Network]
+Enable=0
+LocalAddress=127.0.0.1
+LocalPort=3200
+GatewayAddress=127.0.0.1
+GatewayPort=4200
+# ModeHang=3
+Debug=0
+
+[P25 Network]
+Enable=0
+GatewayAddress=127.0.0.1
+GatewayPort=42020
+LocalPort=32010
+# ModeHang=3
+Debug=0
+
+[NXDN Network]
+Enable=0
+LocalAddress=127.0.0.1
+LocalPort=14021
+GatewayAddress=127.0.0.1
+GatewayPort=14020
+# ModeHang=3
+Debug=0
+
+[POCSAG Network]
+Enable=0
+LocalAddress=127.0.0.1
+LocalPort=3800
+GatewayAddress=127.0.0.1
+GatewayPort=4800
+# ModeHang=3
+Debug=0
+
+[TFT Serial]
+# Port=modem
+Port=/dev/ttyAMA0
+Brightness=50
+
+[HD44780]
+Rows=2
+Columns=16
+
+# For basic HD44780 displays (4-bit connection)
+# rs, strb, d0, d1, d2, d3
+Pins=11,10,0,1,2,3
+
+# Device address for I2C
+I2CAddress=0x20
+
+# PWM backlight
+PWM=0
+PWMPin=21
+PWMBright=100
+PWMDim=16
+
+DisplayClock=1
+UTC=0
+
+[Nextion]
+# Port=modem
+Port=/dev/ttyAMA0
+Brightness=50
+DisplayClock=1
+UTC=0
+#Screen Layout: 0=G4KLX 2=ON7LDS
+ScreenLayout=2
+IdleBrightness=20
+
+[OLED]
+Type=3
+Brightness=0
+Invert=0
+Scroll=1
+Rotate=0
+Cast=0
+LogoScreensaver=1
+
+[LCDproc]
+Address=localhost
+Port=13666
+#LocalPort=13667
+DimOnIdle=0
+DisplayClock=1
+UTC=0
+
+[Lock File]
+Enable=0
+File=/tmp/MMDVM_Active.lck
+
+[Mobile GPS]
+Enable=0
+Address=127.0.0.1
+Port=7834
+
+[Remote Control]
+Enable=0
+Port=7642

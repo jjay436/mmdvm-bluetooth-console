@@ -99,7 +99,10 @@ namespace MmDvmPanel
         Label _lblUpd;
         string _pkgUrl = "";
         string _manVer = "";
-        const string AppVersion = "1.11";
+        const string AppVersion = "1.12";
+        // 内置在 exe 里的主机程序与默认配置：首次运行自动释放，做到“下一个 exe 就能跑”
+        const string ResHost = "MMDVMHost.exe";
+        const string ResIni = "MMDVM.ini";
         const string UpdateRepo = "jjay436/mmdvm-bluetooth-console";
         const string UpdateApi = "https://api.github.com/repos/" + UpdateRepo + "/releases/latest";
         const string ReleasesPage = "https://github.com/" + UpdateRepo + "/releases";
@@ -138,6 +141,7 @@ namespace MmDvmPanel
             _autoStart = autoStart;
             _baseDir = ResolveBaseDir();
             _iniPath = Path.Combine(_baseDir, "MMDVM.ini");
+            if (!File.Exists(_iniPath)) ExtractRes(ResIni, _iniPath);   // 首次运行放出内置配置模板
             _ini = new IniFile(_iniPath);
 
             Text = "MMDVM 控制台";
@@ -193,6 +197,37 @@ namespace MmDvmPanel
             }
             catch { }
             return dir;
+        }
+
+        // 把内嵌资源释放到目标路径（大小一致就跳过，省得每次重写）
+        static void ExtractRes(string name, string dest)
+        {
+            try
+            {
+                var asm = System.Reflection.Assembly.GetExecutingAssembly();
+                using (var s = asm.GetManifestResourceStream(name))
+                {
+                    if (s == null) return;
+                    var fi = new FileInfo(dest);
+                    if (fi.Exists && fi.Length == s.Length) return;
+                    string dir = Path.GetDirectoryName(dest);
+                    if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir)) Directory.CreateDirectory(dir);
+                    using (var fs = new FileStream(dest, FileMode.Create, FileAccess.Write))
+                        s.CopyTo(fs);
+                }
+            }
+            catch { }
+        }
+
+        // 主机位置：程序目录 > 上级目录（老布局）> 释放内置主机到 LocalAppData\MMDVM控制台\bin
+        string HostExePath()
+        {
+            string p = Path.Combine(_baseDir, "MMDVMHost.exe");
+            if (File.Exists(p)) return p;
+            string dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "MMDVM控制台", "bin");
+            string exe = Path.Combine(dir, "MMDVMHost.exe");
+            ExtractRes(ResHost, exe);
+            return File.Exists(exe) ? exe : p;
         }
 
         // ---------- layout ----------
@@ -520,7 +555,8 @@ namespace MmDvmPanel
                     "构建日期：" + DateTime.Now.ToString("yyyy-MM-dd") + "　  运行环境：Windows / .NET Framework 4.8\r\n\r\n" +
                     "这是什么\r\n" +
                     "  MMDVMHost（20200630）的图形外壳：启动/停止主机、改配置、看通联记录与日志；串口可以是蓝牙 SPP 出来的虚拟串口，\r\n" +
-                    "  所以板子用蓝牙连着电脑也能跑。\r\n\r\n" +
+                    "  所以板子用蓝牙连着电脑也能跑。\r\n" +
+                    "  主机程序已内嵌在这个 exe 里，单独一个文件就能跑；第一次启动会把主机释放到 %LOCALAPPDATA%\\MMDVM控制台\\bin。\r\n\r\n" +
                     "主要功能\r\n" +
                     "  · 仪表盘：连接状态、串口、频率、主服务器、通联记录、实时日志\r\n" +
                     "  · 配置：呼号 / DMR ID / 串口 / 频率 / 主服务器下拉选 / 端口 / 密码，保存后重启生效\r\n" +
@@ -1883,8 +1919,8 @@ namespace MmDvmPanel
 
         void StartHost()
         {
-            string exe = Path.Combine(_baseDir, "MMDVMHost.exe");
-            if (!File.Exists(exe)) { Warn("找不到 MMDVMHost.exe：" + _baseDir); return; }
+            string exe = HostExePath();
+            if (!File.Exists(exe)) { Warn("找不到 MMDVMHost.exe，内置副本也没能释放出来：" + exe); return; }
 
             var psi = new ProcessStartInfo(exe)
             {
