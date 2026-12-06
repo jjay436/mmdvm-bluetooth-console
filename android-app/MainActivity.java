@@ -41,6 +41,8 @@ import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Set;
 
@@ -54,6 +56,8 @@ public class MainActivity extends Activity implements HostCore.Sink {
 
     private TextView tvStatus;
     private boolean repairHintShown = false;
+    private boolean loginHintShown = false;
+    private String keepDeviceKey = null;
     private TextView tvLog;
     private Spinner spMode;
     private Spinner spDevice;
@@ -769,6 +773,11 @@ public class MainActivity extends Activity implements HostCore.Sink {
 
     private void refreshDevices() {
         if (deviceAdapter == null) return;
+
+        // 用「地址」当锚点记住当前选中项，顺序变化后也能还原，避免界面显示 MMDVM 实际连到别的设备
+        int oldPos = spDevice == null ? -1 : spDevice.getSelectedItemPosition();
+        if (oldPos >= 0 && oldPos < deviceKeys.size()) keepDeviceKey = deviceKeys.get(oldPos);
+
         deviceAdapter.clear();
         deviceKeys.clear();
 
@@ -785,10 +794,22 @@ public class MainActivity extends Activity implements HostCore.Sink {
             if (!adapter.isEnabled()) { deviceAdapter.add("（蓝牙未打开）"); return; }
             Set<android.bluetooth.BluetoothDevice> bonded = adapter.getBondedDevices();
             if (bonded == null || bonded.isEmpty()) { deviceAdapter.add("（没有已配对的设备）"); return; }
-            for (android.bluetooth.BluetoothDevice d : bonded) {
-                String name;
-                try { name = d.getName(); } catch (Throwable t) { name = "未知设备"; }
-                deviceAdapter.add((name == null ? "未知设备" : name) + "  " + d.getAddress());
+
+            // 系统返回的是无序集合，每次刷新顺序都可能变 → 自己排一次，保证列表稳定
+            List<android.bluetooth.BluetoothDevice> list =
+                    new ArrayList<android.bluetooth.BluetoothDevice>(bonded);
+            Collections.sort(list, new Comparator<android.bluetooth.BluetoothDevice>() {
+                public int compare(android.bluetooth.BluetoothDevice a, android.bluetooth.BluetoothDevice b) {
+                    String na = devName(a), nb = devName(b);
+                    boolean ma = na.toUpperCase().contains("MMDVM");
+                    boolean mb = nb.toUpperCase().contains("MMDVM");
+                    if (ma != mb) return ma ? -1 : 1;              // 热点板固定排第一
+                    int c = na.compareToIgnoreCase(nb);
+                    return c != 0 ? c : a.getAddress().compareTo(b.getAddress());
+                }
+            });
+            for (android.bluetooth.BluetoothDevice d : list) {
+                deviceAdapter.add(devName(d) + "  " + d.getAddress());
                 deviceKeys.add(d.getAddress());
             }
         } else if (mode == 1) {
@@ -801,6 +822,22 @@ public class MainActivity extends Activity implements HostCore.Sink {
         } else {
             deviceAdapter.add("（不使用硬件）");
             deviceKeys.add("");
+        }
+
+        // 重排后把选中项还原回去：优先按地址找回，找不到就选第一项
+        if (deviceKeys.size() > 0) {
+            int pos = keepDeviceKey == null ? -1 : deviceKeys.indexOf(keepDeviceKey);
+            if (pos < 0) pos = 0;
+            spDevice.setSelection(pos);
+        }
+    }
+
+    private static String devName(android.bluetooth.BluetoothDevice d) {
+        try {
+            String n = d.getName();
+            return n == null || n.length() == 0 ? "未知设备" : n;
+        } catch (Throwable t) {
+            return "未知设备";
         }
     }
 
@@ -892,6 +929,8 @@ public class MainActivity extends Activity implements HostCore.Sink {
             return;
         }
         if (!iniReady()) return;
+        loginHintShown = false;
+        repairHintShown = false;
         int mode = spMode.getSelectedItemPosition();
         int idx = spDevice.getSelectedItemPosition();
         if (idx < 0 || idx >= deviceKeys.size()) {
@@ -1783,6 +1822,13 @@ public class MainActivity extends Activity implements HostCore.Sink {
 
         final EditText etCs = formField(box, "呼号 Callsign", iniGet(lines, "General", "Callsign"), "例如 BD7MSL", false);
         final EditText etId = formField(box, "DMR ID", iniGet(lines, "General", "Id"), "7 位数字，例如 4612980", false);
+
+        TextView idTip = new TextView(this);
+        idTip.setText("照抄 Brandmeister 自助页里的 DMR ID，位数必须完全一致：多一位或少一位都会登录失败（日志里表现为 Login to the master has failed）。");
+        idTip.setTextSize(11);
+        idTip.setTextColor(Color.parseColor("#78909C"));
+        idTip.setPadding(0, 0, 0, dp(8));
+        box.addView(idTip);
         final EditText etPw = formField(box, "主服务器密码", iniGet(lines, "DMR Network", "Password"), "Brandmeister 自助页里设的那个", true);
 
         // 主服务器：下拉选（列表来自 servers.csv / 内置 28 台）
@@ -1871,7 +1917,10 @@ public class MainActivity extends Activity implements HostCore.Sink {
                         String id = etId.getText().toString().trim();
                         String pw = etPw.getText().toString().trim();
                         if (cs.length() < 3) { setStatus("呼号填一下（例如 BD7MSL）", "#FFB74D"); return; }
-                        if (id.length() < 4) { setStatus("DMR ID 填一下（数字）", "#FFB74D"); return; }
+                        if (id.length() < 5 || id.length() > 10 || !isDigits(id)) {
+                            setStatus("DMR ID 只能填数字，5–10 位，照抄 Brandmeister 自助页", "#FFB74D");
+                            return;
+                        }
                         if (pw.length() == 0) { setStatus("主服务器密码填一下，没有就先去 Brandmeister 自助页设置", "#FFB74D"); return; }
 
                         String srvHost = "";
@@ -2047,6 +2096,12 @@ public class MainActivity extends Activity implements HostCore.Sink {
                     repairHintShown = true;
                     setStatus("蓝牙被板子直接断开，配对可能失效 → 点「重配蓝牙」", "#FFB74D");
                     appendLog("提示：这是配对记录失效的典型现象，点上面「重配蓝牙」清掉重配一次即可");
+                }
+                if (!loginHintShown && line.indexOf("Login to the master has failed") >= 0) {
+                    loginHintShown = true;
+                    setStatus("BM 登录被拒：检查 DMR ID 和密码", "#EF5350");
+                    appendLog("提示：Brandmeister 拒绝了认证。先看「配置」里的 DMR ID 位数对不对"
+                            + "（多一位、少一位都会失败），再核对主服务器密码（Brandmeister 自助页里的那个）。");
                 }
             }
         });

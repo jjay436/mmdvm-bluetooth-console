@@ -90,6 +90,7 @@ namespace MmDvmPanel
         Label _lblRxName, _txName, _lblRxTime, _lblTxTime;
         DateTime _rxAt = DateTime.MinValue, _txAt = DateTime.MinValue;
         bool _rxOn, _txOn;
+        bool _loginWarned;
 
         // dashboard
         DataGridView _grid;
@@ -110,7 +111,7 @@ namespace MmDvmPanel
         Label _lblUpd;
         string _pkgUrl = "";
         string _manVer = "";
-        const string AppVersion = "1.18";
+        const string AppVersion = "1.19";
         // 内置在 exe 里的主机程序与默认配置：首次运行自动释放，做到“下一个 exe 就能跑”
         const string ResHost = "MMDVMHost.exe";
         const string ResIni = "MMDVM.ini";
@@ -2234,6 +2235,7 @@ namespace MmDvmPanel
                 _proc.BeginOutputReadLine();
                 _proc.BeginErrorReadLine();
                 SetState("启动中…", Theme.Amber);
+                _loginWarned = false;
                 _btnStartStop.Text = "停止";
                 _btnStartStop.BackColor = Theme.Red;
                 Info("已启动 MMDVMHost（串口 " + NormalizePort(_ini.Get("Modem", "Port")) + "）");
@@ -2300,6 +2302,20 @@ namespace MmDvmPanel
             {
                 SetState("已登录主服务器", Theme.Green);
                 _vMode.Text = "DMR";
+                _loginWarned = false;
+                return;
+            }
+
+            if (text.Contains("Login to the master has failed"))
+            {
+                SetState("BM 登录被拒", Theme.Red);
+                _vMode.Text = "DMR";
+                if (!_loginWarned)
+                {
+                    _loginWarned = true;
+                    Warn("Brandmeister 拒绝了认证，正在重试。\r\n\r\n多半是「配置」里的 DMR ID 位数不对——照抄 Brandmeister 自助页那一串，多一位少一位都会失败；"
+                       + "其次是主服务器密码填错。改完保存，重启主机即可。");
+                }
                 return;
             }
 
