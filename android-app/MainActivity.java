@@ -78,6 +78,16 @@ public class MainActivity extends Activity implements HostCore.Sink {
     private long rc2At = 0;
     private android.widget.FrameLayout logHost;
     private boolean idsLoading = false;
+
+    // APRS-IS 上传
+    private AprsUploader aprs;
+    private TextView tvAprsState;
+    private final StringBuilder aprsLogBuf = new StringBuilder();
+    private android.widget.TextView aprsLogView;
+    private double gpsLat = 0, gpsLon = 0;
+    private long gpsAt = 0;
+    private int aprsPermReq = 0;
+    private int aprsPermPick = 0;
     private final Handler actHandler = new Handler();
     private final Runnable actTick = new Runnable() {
         public void run() {
@@ -85,6 +95,20 @@ public class MainActivity extends Activity implements HostCore.Sink {
             if (txOn && System.currentTimeMillis() - txAt > 8000) setActivity(false, false);
             redrawAct();
             if (rcAt > 0) renderRecent();
+            if (tvAprsState != null) {
+                if (aprs != null && aprs.isRunning()) {
+                    String st = aprs.isOnline() ? "APRS 已上传" : "APRS 连接中";
+                    long ls = aprs.lastSendAt();
+                    if (ls > 0) {
+                        st += " · " + new java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.US)
+                                .format(new java.util.Date(ls));
+                    }
+                    tvAprsState.setText(st);
+                    tvAprsState.setVisibility(View.VISIBLE);
+                } else if (tvAprsState.getVisibility() == View.VISIBLE) {
+                    tvAprsState.setVisibility(View.GONE);
+                }
+            }
             actHandler.postDelayed(this, 500);
         }
     };
@@ -145,6 +169,11 @@ public class MainActivity extends Activity implements HostCore.Sink {
         if (HostCore.isRunning()) {
             setStatus("运行中", "#66BB6A");
         }
+
+        // 配置里开了 APRS 就自动开始上传
+        actHandler.postDelayed(new Runnable() {
+            public void run() { autoStartAprs(); }
+        }, 5000);
 
         requestBtPermission();
         refreshDevices();
@@ -375,6 +404,14 @@ public class MainActivity extends Activity implements HostCore.Sink {
         });
         rowLog.addView(btnLog);
 
+        Button btnAprs = makeButton("APRS");
+        btnAprs.setTextSize(12);
+        btnAprs.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        btnAprs.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) { openAprs(); }
+        });
+        rowLog.addView(btnAprs);
+
         Button btnAbout = makeButton("关于");
         btnAbout.setTextSize(12);
         btnAbout.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
@@ -382,6 +419,13 @@ public class MainActivity extends Activity implements HostCore.Sink {
             public void onClick(View v) { openAbout(); }
         });
         rowLog.addView(btnAbout);
+
+        // APRS 状态（运行中才显示）
+        tvAprsState = new TextView(this);
+        tvAprsState.setTextSize(11);
+        tvAprsState.setTextColor(Color.parseColor("#9CCC65"));
+        tvAprsState.setPadding(dp(2), dp(4), dp(2), 0);
+        tvAprsState.setVisibility(View.GONE);
 
         // 最近通联：左右两栏，左=上一条，右=最近
         LinearLayout cardCall = new LinearLayout(this);
@@ -597,12 +641,14 @@ public class MainActivity extends Activity implements HostCore.Sink {
             right.setLayoutParams(lpRight);
             rowLog.setPadding(0, 0, 0, 0);
             right.addView(rowLog);
+            right.addView(tvAprsState);
             right.addView(cardCall);
             right.addView(cardLog);
             root.addView(right);
         } else {
             root.addView(col);
             root.addView(rowLog);
+            root.addView(tvAprsState);
             root.addView(cardCall);
             root.addView(cardLog);
             root.addView(tip);
@@ -792,6 +838,7 @@ public class MainActivity extends Activity implements HostCore.Sink {
             rcAlias = "";
             rcAt = System.currentTimeMillis();
             renderRecent();
+            if (aprs != null && aprs.isRunning()) aprsQso(rcCall, rcTarget, rcSrc);
             return;
         }
         if (line.indexOf("GPS position [") >= 0) {
@@ -809,8 +856,58 @@ public class MainActivity extends Activity implements HostCore.Sink {
             if (a >= 0 && b > a + 1) {
                 rcAlias = line.substring(a + 1, b).trim();
                 renderRecent();
+                // header 里只有数字 ID 时，等别名收全了才发 APRS 通联包
+                if (aprs != null && aprs.isRunning() && aliasComplete(line)) {
+                    String first = firstToken(rcAlias);
+                    if (isCallish(first)) aprsQso(first, rcTarget, rcSrc);
+                }
             }
         }
+    }
+
+    private static String firstToken(String s) {
+        String t = s == null ? "" : s.trim();
+        int sp = t.indexOf(' ');
+        return sp > 0 ? t.substring(0, sp) : t;
+    }
+
+    /** Talker Alias 分片到达时（Received 3/13 char）不算收全 */
+    private boolean aliasComplete(String line) {
+        int ri = line.indexOf("Received ");
+        if (ri < 0) return true;
+        int slash = line.indexOf('/', ri);
+        int ch = line.indexOf(" char", ri);
+        if (slash < 0 || ch < 0 || ch < slash) return true;
+        try {
+            int a = Integer.parseInt(line.substring(ri + 9, slash).trim());
+            int b = Integer.parseInt(line.substring(slash + 1, ch).trim());
+            return a >= b;
+        } catch (Throwable t) {
+            return true;
+        }
+    }
+
+    private boolean isCallish(String s) {
+        if (s == null || s.length() < 3 || s.length() > 12) return false;
+        boolean hasLetter = false;
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (Character.isLetter(c)) hasLetter = true;
+            else if (!Character.isDigit(c) && c != '-') return false;
+        }
+        return hasLetter;
+    }
+
+    /** 通联包发送：数字 ID 先查呼号库换成呼号，查不到就等 Talker Alias */
+    private void aprsQso(String call, String target, String src) {
+        if (aprs == null || !aprs.isRunning()) return;
+        String c = call == null ? "" : call.trim();
+        if (isDigits(c)) {
+            String cb = IdsLookup.pick(IdsLookup.find(c), 1);
+            if (cb.length() == 0) return;
+            c = cb;
+        }
+        aprs.qso(c, target, src);
     }
 
     private void renderRecent() {
@@ -1715,6 +1812,395 @@ public class MainActivity extends Activity implements HostCore.Sink {
         return mhz.trim();
     }
 
+    // ---------- APRS 上传 ----------
+
+    private int toIntOr(String s, int def) {
+        try { return Integer.parseInt(s.trim()); } catch (Throwable t) { return def; }
+    }
+
+    private double toDoubleOr(String s, double def) {
+        try { return Double.parseDouble(s.trim()); } catch (Throwable t) { return def; }
+    }
+
+    private boolean writeIni(java.util.List<String> ls) {
+        try {
+            StringBuilder sb = new StringBuilder();
+            for (String s : ls) sb.append(s).append('\n');
+            FileOutputStream fo = new FileOutputStream(iniFile());
+            fo.write(sb.toString().getBytes("UTF-8"));
+            fo.close();
+            return true;
+        } catch (Exception e) {
+            setStatus("保存失败：" + e.getMessage(), "#EF5350");
+            return false;
+        }
+    }
+
+    private boolean hasLocationPerm() {
+        if (android.os.Build.VERSION.SDK_INT < 23) return true;
+        try {
+            return checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION)
+                    == android.content.pm.PackageManager.PERMISSION_GRANTED;
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    private void askLocationPerm() {
+        if (android.os.Build.VERSION.SDK_INT < 23 || hasLocationPerm()) return;
+        try {
+            requestPermissions(new String[]{android.Manifest.permission.ACCESS_FINE_LOCATION,
+                    android.Manifest.permission.ACCESS_COARSE_LOCATION}, 4211);
+        } catch (Throwable ignored) { }
+    }
+
+    /** 取系统最近的定位；成功则写入 gpsLat/gpsLon */
+    private boolean gpsFix() {
+        try {
+            if (!hasLocationPerm()) return false;
+            android.location.LocationManager lm = (android.location.LocationManager)
+                    getSystemService(LOCATION_SERVICE);
+            if (lm == null) return false;
+            android.location.Location best = null;
+            String[] provs = new String[]{android.location.LocationManager.GPS_PROVIDER,
+                    android.location.LocationManager.NETWORK_PROVIDER,
+                    android.location.LocationManager.PASSIVE_PROVIDER};
+            for (String p : provs) {
+                android.location.Location l = null;
+                try { l = lm.getLastKnownLocation(p); } catch (Throwable ignored) { }
+                if (l != null && (best == null || l.getTime() > best.getTime())) best = l;
+            }
+            if (best == null) return false;
+            gpsLat = best.getLatitude();
+            gpsLon = best.getLongitude();
+            gpsAt = best.getTime();
+            return true;
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    /** 从 ini 的 [APRS] 段加载到 aprs 对象 */
+    private void applyAprsFromIni() {
+        ensureIni();
+        java.util.List<String> ls = readIniLines();
+        if (aprs == null) {
+            aprs = new AprsUploader(new AprsUploader.Listener() {
+                public void onLog(final String line) {
+                    runOnUiThread(new Runnable() {
+                        public void run() { aprsAppend(line); }
+                    });
+                }
+
+                public void onState(final boolean online, final String text) {
+                    runOnUiThread(new Runnable() {
+                        public void run() {
+                            aprsAppend((online ? "● " : "○ ") + text);
+                            if (tvAprsState != null) {
+                                tvAprsState.setText("APRS " + text);
+                                tvAprsState.setVisibility(View.VISIBLE);
+                            }
+                        }
+                    });
+                }
+            });
+        }
+        AprsUploader a = aprs;
+        String h = iniGet(ls, "APRS", "Host");
+        a.host = h.length() == 0 ? "rotate.aprs2.net" : h;
+        a.port = toIntOr(iniGet(ls, "APRS", "Port"), 14580);
+        String c = iniGet(ls, "APRS", "Call");
+        if (c.length() == 0) {
+            String base = iniGet(ls, "General", "Callsign");
+            c = base.length() > 0 ? base + "-10" : "";
+        }
+        a.call = c;
+        a.pass = iniGet(ls, "APRS", "Pass");
+        a.lat = toDoubleOr(iniGet(ls, "APRS", "Lat"), 0);
+        a.lon = toDoubleOr(iniGet(ls, "APRS", "Lon"), 0);
+        String cm = iniGet(ls, "APRS", "Comment");
+        a.comment = cm.length() == 0 ? "MMDVM DMR" : cm;
+        a.intervalMin = toIntOr(iniGet(ls, "APRS", "Interval"), 10);
+        a.useGps = "gps".equalsIgnoreCase(iniGet(ls, "APRS", "Source"));
+        a.sendQso = !"0".equals(iniGet(ls, "APRS", "Qso"));
+        String f = hzToMhz(iniGet(ls, "Info", "TXFrequency"));
+        try {
+            f = String.format(java.util.Locale.US, "%.3f", Double.parseDouble(f));
+        } catch (Throwable ignored) { }
+        a.freqMhz = f;
+    }
+
+    private void aprsAppend(String s) {
+        String stamp = new java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.US)
+                .format(new java.util.Date());
+        aprsLogBuf.append(stamp).append("  ").append(s).append('\n');
+        if (aprsLogBuf.length() > 6000) aprsLogBuf.delete(0, aprsLogBuf.length() - 6000);
+        if (aprsLogView == null) return;
+        aprsLogView.setText(aprsLogBuf.toString());
+        final View par = (View) aprsLogView.getParent();
+        if (par instanceof ScrollView) {
+            par.post(new Runnable() {
+                public void run() { ((ScrollView) par).fullScroll(View.FOCUS_DOWN); }
+            });
+        }
+    }
+
+    /** 按 ini 当前设置启动，GPS 取不到时回退固定坐标 */
+    private void startAprsNow() {
+        applyAprsFromIni();
+        if (aprs.call == null || aprs.call.trim().length() < 3) {
+            appendLog("APRS：呼号没填（例如 BD7MSL-10）");
+            return;
+        }
+        if (aprs.useGps) {
+            if (!hasLocationPerm()) {
+                askLocationPerm();
+                appendLog("APRS：使用 GPS 需要定位权限，已弹窗，允许后再点「开始上传」");
+                return;
+            }
+            if (gpsFix()) {
+                double la = gpsLat, lo = gpsLon;
+                aprs.lat = la;
+                aprs.lon = lo;
+                appendLog(String.format(java.util.Locale.US,
+                        "APRS：已取系统定位 %.4f, %.4f", la, lo));
+            } else {
+                appendLog("APRS：暂时取不到系统定位，本次改用配置里的固定坐标");
+                aprs.useGps = false;
+            }
+        }
+        if (aprs.lat == 0 && aprs.lon == 0) {
+            appendLog("APRS：坐标是 0,0，先在页面里填纬度/经度");
+            return;
+        }
+        aprs.start();
+        appendLog("APRS：开始上传 " + aprs.call.trim() + " → " + aprs.host + ":" + aprs.port);
+    }
+
+    private void autoStartAprs() {
+        try {
+            ensureIni();
+            String en = iniGet(readIniLines(), "APRS", "Enable");
+            if (!"1".equals(en)) return;
+            appendLog("APRS：已启用，正在连接 " + "rotate.aprs2.net");
+            applyAprsFromIni();
+            if (aprs == null || aprs.isRunning()) return;
+            if (aprs.useGps && hasLocationPerm() && gpsFix()) {
+                aprs.lat = gpsLat;
+                aprs.lon = gpsLon;
+            }
+            if (aprs.lat == 0 && aprs.lon == 0) {
+                appendLog("APRS：坐标还没填，跳过自动上传");
+                return;
+            }
+            aprs.start();
+            appendLog("APRS：按配置自动开始上传 " + aprs.call);
+        } catch (Throwable t) {
+            appendLog("APRS 自动启动失败：" + t.getClass().getSimpleName() + " " + t.getMessage());
+        }
+    }
+
+    private void openAprs() {
+        ensureIni();
+        final java.util.List<String> lines = readIniLines();
+        applyAprsFromIni();
+
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(14), dp(6), dp(14), dp(6));
+
+        final CheckBox cbEnable = new CheckBox(this);
+        cbEnable.setText("启用 APRS-IS 上传");
+        cbEnable.setTextSize(13);
+        cbEnable.setTextColor(Color.parseColor("#CFD8DC"));
+        cbEnable.setChecked("1".equals(iniGet(lines, "APRS", "Enable")));
+        box.addView(cbEnable);
+
+        String h0 = iniGet(lines, "APRS", "Host");
+        String p0 = iniGet(lines, "APRS", "Port");
+        String c0 = iniGet(lines, "APRS", "Call");
+        if (c0.length() == 0) {
+            String base = iniGet(lines, "General", "Callsign");
+            c0 = base.length() > 0 ? base + "-10" : "";
+        }
+        final EditText etHost = formField(box, "服务器", h0.length() == 0 ? "rotate.aprs2.net" : h0, "rotate.aprs2.net", false);
+        final EditText etPort = formField(box, "端口", p0.length() == 0 ? "14580" : p0, "14580", false);
+        final EditText etCall = formField(box, "呼号（建议加 -10）", c0, "例如 BD7MSL-10", false);
+        final EditText etPass = formField(box, "Passcode", iniGet(lines, "APRS", "Pass"), "点下面「自动算」", false);
+
+        Button btnPc = makeButton("自动算 Passcode");
+        btnPc.setTextSize(12);
+        btnPc.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                String cs = etCall.getText().toString().trim();
+                if (cs.length() < 3) { setStatus("先填呼号", "#FFB74D"); return; }
+                etPass.setText(String.valueOf(AprsUploader.passcodeOf(cs)));
+            }
+        });
+        box.addView(btnPc);
+
+        final EditText etLat = formField(box, "纬度（固定坐标用）", iniGet(lines, "APRS", "Lat"), "23.0207", false);
+        final EditText etLon = formField(box, "经度（固定坐标用）", iniGet(lines, "APRS", "Lon"), "113.7518", false);
+        final EditText etCm = formField(box, "备注 Comment", iniGet(lines, "APRS", "Comment"), "MMDVM DMR", false);
+        String iv0 = iniGet(lines, "APRS", "Interval");
+        final EditText etIv = formField(box, "上传间隔（分钟）", iv0.length() == 0 ? "10" : iv0, "10", false);
+
+        TextView lbSrc = new TextView(this);
+        lbSrc.setText("位置来源");
+        lbSrc.setTextSize(12);
+        lbSrc.setTextColor(Color.parseColor("#78909C"));
+        lbSrc.setPadding(0, dp(8), 0, dp(2));
+        box.addView(lbSrc);
+
+        final Spinner spSrc = new Spinner(this);
+        List<String> srcNames = new ArrayList<String>();
+        srcNames.add("固定坐标（手填经纬度）");
+        srcNames.add("系统定位（GPS）");
+        DarkAdapter srcAd = new DarkAdapter(this, srcNames, Color.parseColor("#CFD8DC"));
+        srcAd.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+        spSrc.setAdapter(srcAd);
+        spSrc.setBackgroundColor(Color.parseColor("#0B0F14"));
+        spSrc.setSelection("gps".equalsIgnoreCase(iniGet(lines, "APRS", "Source")) ? 1 : 0);
+        box.addView(spSrc);
+
+        final CheckBox cbQso = new CheckBox(this);
+        cbQso.setText("通联时也上传摘要（>RX 呼号 TG RF/NET）");
+        cbQso.setTextSize(12);
+        cbQso.setTextColor(Color.parseColor("#CFD8DC"));
+        cbQso.setChecked(!"0".equals(iniGet(lines, "APRS", "Qso")));
+        box.addView(cbQso);
+
+        LinearLayout rowBtn = new LinearLayout(this);
+        rowBtn.setOrientation(LinearLayout.HORIZONTAL);
+        rowBtn.setPadding(0, dp(8), 0, 0);
+
+        Button btnGps = makeButton("取 GPS");
+        btnGps.setTextSize(12);
+        btnGps.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        btnGps.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                if (!hasLocationPerm()) { askLocationPerm(); return; }
+                if (gpsFix()) {
+                    etLat.setText(String.format(java.util.Locale.US, "%.4f", gpsLat));
+                    etLon.setText(String.format(java.util.Locale.US, "%.4f", gpsLon));
+                    setStatus("已取到定位", "#66BB6A");
+                } else {
+                    setStatus("暂时取不到定位（户外等一会儿再试）", "#FFB74D");
+                }
+            }
+        });
+        rowBtn.addView(btnGps);
+
+        Button btnStartA = makeButton("开始上传");
+        btnStartA.setTextSize(12);
+        btnStartA.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        rowBtn.addView(btnStartA);
+
+        Button btnStopA = makeButton("停止");
+        btnStopA.setTextSize(12);
+        btnStopA.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        btnStopA.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                if (aprs != null) aprs.stop();
+                setStatus("APRS 已停止", "#FFB74D");
+            }
+        });
+        rowBtn.addView(btnStopA);
+        box.addView(rowBtn);
+
+        TextView lbLog = new TextView(this);
+        lbLog.setText("APRS 日志");
+        lbLog.setTextSize(11);
+        lbLog.setTextColor(Color.parseColor("#78909C"));
+        lbLog.setPadding(0, dp(10), 0, dp(2));
+        box.addView(lbLog);
+
+        aprsLogView = new TextView(this);
+        aprsLogView.setTextSize(10);
+        aprsLogView.setTextColor(Color.parseColor("#9CCC65"));
+        aprsLogView.setTypeface(android.graphics.Typeface.MONOSPACE);
+        aprsLogView.setBackgroundColor(Color.parseColor("#0B0F14"));
+        aprsLogView.setPadding(dp(6), dp(6), dp(6), dp(6));
+        aprsLogView.setText(aprsLogBuf.toString());
+        ScrollView logSv = new ScrollView(this);
+        LinearLayout.LayoutParams lpLog = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(140));
+        logSv.setLayoutParams(lpLog);
+        logSv.addView(aprsLogView);
+        box.addView(logSv);
+
+        ScrollView sv = new ScrollView(this);
+        sv.addView(box);
+
+        btnStartA.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                saveAprsForm(etHost, etPort, etCall, etPass, etLat, etLon, etCm, etIv, spSrc, cbQso, cbEnable);
+                startAprsNow();
+            }
+        });
+
+        AlertDialog dlg = new AlertDialog.Builder(this)
+                .setTitle("APRS-IS 上传")
+                .setView(sv)
+                .setPositiveButton("保存", new DialogInterface.OnClickListener() {
+                    public void onClick(DialogInterface d, int w) {
+                        boolean ok = saveAprsForm(etHost, etPort, etCall, etPass, etLat, etLon,
+                                etCm, etIv, spSrc, cbQso, cbEnable);
+                        if (ok) {
+                            setStatus("APRS 设置已保存", "#66BB6A");
+                            appendLog("APRS 设置已保存：" + etCall.getText().toString().trim()
+                                    + " → " + etHost.getText().toString().trim()
+                                    + ":" + etPort.getText().toString().trim());
+                        }
+                    }
+                })
+                .setNegativeButton("关闭", new DialogInterface.OnClickListener() {
+                    public void onClick(DialogInterface d, int w) {
+                        aprsLogView = null;
+                        d.dismiss();
+                    }
+                })
+                .create();
+        dlg.setOnDismissListener(new DialogInterface.OnDismissListener() {
+            public void onDismiss(DialogInterface d) { aprsLogView = null; }
+        });
+        dlg.show();
+    }
+
+    private boolean saveAprsForm(EditText etHost, EditText etPort, EditText etCall, EditText etPass,
+                                EditText etLat, EditText etLon, EditText etCm, EditText etIv,
+                                Spinner spSrc, CheckBox cbQso, CheckBox cbEnable) {
+        String cs = etCall.getText().toString().trim().toUpperCase();
+        if (cs.length() < 3) { setStatus("APRS 呼号填一下（例如 BD7MSL-10）", "#FFB74D"); return false; }
+        String ps = etPass.getText().toString().trim();
+        if (ps.length() == 0) ps = String.valueOf(AprsUploader.passcodeOf(cs));
+
+        String cm = etCm.getText().toString().trim();
+        if (cm.length() == 0) cm = "MMDVM DMR";
+        double la = toDoubleOr(etLat.getText().toString(), 999);
+        double lo = toDoubleOr(etLon.getText().toString(), 999);
+        if (Math.abs(la) > 90 || Math.abs(lo) > 180) {
+            setStatus("纬度/经度填一下（或点「取 GPS」）", "#FFB74D");
+            return false;
+        }
+
+        java.util.List<String> out = readIniLines();
+        iniSet(out, "APRS", "Enable", cbEnable.isChecked() ? "1" : "0");
+        iniSet(out, "APRS", "Host", etHost.getText().toString().trim());
+        iniSet(out, "APRS", "Port", etPort.getText().toString().trim());
+        iniSet(out, "APRS", "Call", cs);
+        iniSet(out, "APRS", "Pass", ps);
+        iniSet(out, "APRS", "Lat", etLat.getText().toString().trim());
+        iniSet(out, "APRS", "Lon", etLon.getText().toString().trim());
+        iniSet(out, "APRS", "Comment", cm);
+        iniSet(out, "APRS", "Interval", etIv.getText().toString().trim());
+        iniSet(out, "APRS", "Source", spSrc.getSelectedItemPosition() == 1 ? "gps" : "fix");
+        iniSet(out, "APRS", "Qso", cbQso.isChecked() ? "1" : "0");
+        boolean ok = writeIni(out);
+        if (ok) applyAprsFromIni();
+        return ok;
+    }
+
     // ---------- 关于 / 在线更新 ----------
 
     private static final String UPDATE_REPO = "jjay436/mmdvm-bluetooth-console";
@@ -2334,6 +2820,7 @@ public class MainActivity extends Activity implements HostCore.Sink {
     @Override
     protected void onDestroy() {
         actHandler.removeCallbacks(actTick);
+        if (aprs != null) aprs.stop();
         HostCore.removeSink(this);
         super.onDestroy();
     }

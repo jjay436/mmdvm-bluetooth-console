@@ -1,4 +1,24 @@
-## v1.20（2026-12-06）
+## v1.21（2026-12-06）
+
+新增 APRS-IS 上传，PC 与手机同步。
+
+PC 面板：
+- 导航新增「APRS」页：服务器/端口、呼号/Passcode（自动算）、纬度/经度、备注、间隔
+- 位置来源可选「固定坐标」或「系统定位（GPS）」，取不到定位回退固定坐标并写日志
+- 上线发位置包 + 状态包，按间隔重发；通联时发 `>RX 呼号 TG RF/NET`，同呼号 60 秒节流
+- 通联摘要用界面显示呼号（数字 ID 先用呼号库换真呼号）
+- 界面日志里 passcode 打码
+- 版本号 1.21
+
+手机端：
+- 工具栏新增「APRS」按钮，设置页与 PC 对齐，含「取 GPS」一键填坐标
+- 主界面工具栏下方显示 `APRS 已上传 · HH:mm:ss` 状态行
+- 配置里勾了「启用」时，启动 5 秒后自动连接上传
+- APRS 日志常驻可回看，登录包 passcode 打码
+- 修 NetworkOnMainThreadException（通联包改子线程发送）
+- 修 Talker Alias 分片导致呼号被截断（等 Received a/b 收全再发）
+- Manifest 增加 ACCESS_FINE_LOCATION / ACCESS_COARSE_LOCATION
+- versionCode 21 / versionName 1.21## v1.20（2026-12-06）
 
 界面改版，功能不变：最近通联左右双栏 + 运行日志常驻。
 

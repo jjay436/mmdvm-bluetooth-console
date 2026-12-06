@@ -109,11 +109,21 @@ namespace MmDvmPanel
         long _tailPos = -1;
         CheckBox _chkScroll;
         NavButton _navDash, _navCfg, _navCtl, _navData, _navAbout;
-        Panel _pageDash, _pageCfg, _pageCtl, _pageData, _pageAbout;
+        Panel _pageDash, _pageCfg, _pageCtl, _pageData, _pageAprs, _pageAbout;
+        NavButton _navAprs;
+        // APRS-IS 上传
+        AprsClient _aprs;
+        TextBox _txtAprsHost, _txtAprsPort, _txtAprsCall, _txtAprsPass, _txtAprsLat, _txtAprsLon, _txtAprsComment, _txtAprsMin;
+        CheckBox _chkAprs, _chkAprsQso;
+        ComboBox _cboAprsSrc;
+        Label _lblAprsState, _lblAprsLast;
+        RichTextBox _aprsLog;
+        Button _btnAprsStart, _btnAprsStop;
+        int _gpsTick;
         Label _lblUpd;
         string _pkgUrl = "";
         string _manVer = "";
-        const string AppVersion = "1.20";
+        const string AppVersion = "1.21";
         // 内置在 exe 里的主机程序与默认配置：首次运行自动释放，做到“下一个 exe 就能跑”
         const string ResHost = "MMDVMHost.exe";
         const string ResIni = "MMDVM.ini";
@@ -182,6 +192,7 @@ namespace MmDvmPanel
             BuildConfig();
             BuildControl();
             BuildData();
+            BuildAprs();
             BuildAbout();
 
             LoadConfigToUi();
@@ -197,11 +208,18 @@ namespace MmDvmPanel
             Controls.SetChildIndex(_pageCfg, 1);
             Controls.SetChildIndex(_pageCtl, 2);
             Controls.SetChildIndex(_pageData, 3);
-            Controls.SetChildIndex(_pageAbout, 4);
-            Controls.SetChildIndex(_navBar, 5);
-            Controls.SetChildIndex(_headBar, 6);
+            Controls.SetChildIndex(_pageAprs, 4);
+            Controls.SetChildIndex(_pageAbout, 5);
+            Controls.SetChildIndex(_navBar, 6);
+            Controls.SetChildIndex(_headBar, 7);
 
             DetectExternalInstance();
+
+            // APRS 上传等窗口出来后再连，避免在句柄未就绪时动控件
+            Shown += (s, e) =>
+            {
+                if (_chkAprs != null && _chkAprs.Checked) StartAprs();
+            };
 
             if (_autoStart && _proc == null && !_external)
                 StartHost();
@@ -391,8 +409,9 @@ namespace MmDvmPanel
             _navCfg = new NavButton("配置", 1) { Location = new Point(122, 8) };
             _navCtl = new NavButton("远程控制", 2) { Location = new Point(206, 8) };
             _navData = new NavButton("服务器与数据", 3) { Location = new Point(322, 8) };
-            _navAbout = new NavButton("关于 / 更新", 4) { Location = new Point(474, 8) };
-            foreach (var b in new[] { _navDash, _navCfg, _navCtl, _navData, _navAbout })
+            _navAprs = new NavButton("APRS", 4) { Location = new Point(474, 8) };
+            _navAbout = new NavButton("关于 / 更新", 5) { Location = new Point(566, 8) };
+            foreach (var b in new[] { _navDash, _navCfg, _navCtl, _navData, _navAprs, _navAbout })
             {
                 b.Click += (s, e) => ShowPage(((NavButton)s).Index);
                 nav.Controls.Add(b);
@@ -406,13 +425,16 @@ namespace MmDvmPanel
             _pageCfg.Visible = index == 1;
             _pageCtl.Visible = index == 2;
             _pageData.Visible = index == 3;
-            _pageAbout.Visible = index == 4;
+            _pageAprs.Visible = index == 4;
+            _pageAbout.Visible = index == 5;
             _navDash.Active = index == 0;
             _navCfg.Active = index == 1;
             _navCtl.Active = index == 2;
             _navData.Active = index == 3;
-            _navAbout.Active = index == 4;
+            _navAprs.Active = index == 4;
+            _navAbout.Active = index == 5;
             if (index == 3) RefreshIdsInfo();
+            if (index == 4) RefreshAprsUi();
         }
 
         void BuildDashboard()
@@ -734,6 +756,309 @@ namespace MmDvmPanel
             _pageDash.Controls.Add(right);
             _pageDash.Controls.Add(left);
             Controls.Add(_pageDash);
+        }
+
+        // ---------- APRS-IS 上传 ----------
+
+        void BuildAprs()
+        {
+            _pageAprs = new Panel { Dock = DockStyle.Fill, BackColor = Theme.Bg, Padding = new Padding(16), Visible = false };
+
+            var card = new Card { Dock = DockStyle.Top, Height = 500 };
+            AddCardTitle(card, "APRS-IS 上传  ·  把热点位置和状态发到 aprs.fi");
+
+            int y = 40;
+            const int C1 = 190, C2 = 660;
+            _chkAprs = new CheckBox
+            {
+                Text = "启用 APRS 上传（面板启动后自动连）",
+                ForeColor = Theme.Text,
+                AutoSize = true,
+                Location = new Point(C1, y - 4)
+            };
+            card.Controls.Add(_chkAprs);
+            y += 30;
+
+            _txtAprsHost = AddFieldAt(card, C1, y, "APRS-IS 服务器", 200);
+            _txtAprsPort = AddFieldAt(card, C2, y, "端口", 100);
+            y += 36;
+            _txtAprsCall = AddFieldAt(card, C1, y, "呼号（含 SSID）", 200);
+            _txtAprsPass = AddFieldAt(card, C2, y, "Passcode", 100);
+            y += 36;
+            _txtAprsLat = AddFieldAt(card, C1, y, "纬度", 120);
+            _txtAprsLon = AddFieldAt(card, C2, y, "经度", 120);
+            y += 36;
+            _txtAprsComment = AddFieldAt(card, C1, y, "备注（可留空）", 200);
+            _txtAprsMin = AddFieldAt(card, C2, y, "上传间隔（分钟）", 100);
+            y += 36;
+
+            _cboAprsSrc = AddComboAt(card, C1, y, "位置来源", 200);
+            _cboAprsSrc.Items.AddRange(new object[] { "固定坐标", "系统定位（GPS）" });
+            _cboAprsSrc.SelectedIndex = 0;
+            y += 40;
+
+            _chkAprsQso = new CheckBox
+            {
+                Text = "通联时也上传（收到新呼号发一条 >RX 摘要，同一个呼号 60 秒内只发一次）",
+                ForeColor = Theme.Text,
+                Checked = true,
+                AutoSize = true,
+                Location = new Point(C1, y)
+            };
+            card.Controls.Add(_chkAprsQso);
+            y += 34;
+
+            var btnPass = Ui.Button("自动算 Passcode", Theme.CardAlt, Theme.Text, 140, 32);
+            btnPass.Location = new Point(C1, y);
+            btnPass.Click += (s, e) =>
+            {
+                string c = (_txtAprsCall.Text ?? "").Trim();
+                if (c.Length == 0) { MessageBox.Show(this, "先填呼号，例如 BD7MSL-10。"); return; }
+                _txtAprsPass.Text = AprsClient.PasscodeOf(c).ToString();
+                AprsLog("按 " + c.Split('-')[0] + " 算出 passcode = " + _txtAprsPass.Text);
+            };
+
+            var btnPrev = Ui.Button("看报文", Theme.CardAlt, Theme.Text, 84, 32);
+            btnPrev.Location = new Point(C1 + 148, y);
+            btnPrev.Click += (s, e) =>
+            {
+                var c = ReadAprsFromUi();
+                AprsLog("将要发送：");
+                AprsLog("  " + c.PositionPacket());
+                AprsLog("  " + c.StatusPacket());
+            };
+
+            _btnAprsStart = Ui.Button("开始上传", Theme.Green, Color.White, 108, 32);
+            _btnAprsStart.Location = new Point(C1 + 240, y);
+            _btnAprsStart.Click += (s, e) => StartAprs();
+
+            _btnAprsStop = Ui.Button("停止", Theme.CardAlt, Theme.Text, 72, 32);
+            _btnAprsStop.Location = new Point(C1 + 356, y);
+            _btnAprsStop.Click += (s, e) => StopAprs();
+
+            var btnSave = Ui.Button("保存设置", Theme.Accent, Color.White, 104, 32);
+            btnSave.Location = new Point(C1 + 436, y);
+            btnSave.Click += (s, e) => { SaveAprsToIni(); Info("APRS 设置已保存"); };
+
+            card.Controls.Add(btnPass);
+            card.Controls.Add(btnPrev);
+            card.Controls.Add(_btnAprsStart);
+            card.Controls.Add(_btnAprsStop);
+            card.Controls.Add(btnSave);
+            y += 42;
+
+            _lblAprsState = new Label
+            {
+                Text = "状态：未启动",
+                ForeColor = Theme.Muted,
+                Font = Theme.Ui(9F, FontStyle.Bold),
+                AutoSize = false,
+                Size = new Size(420, 22),
+                Location = new Point(C1, y)
+            };
+            _lblAprsLast = new Label
+            {
+                Text = "上次上传：—",
+                ForeColor = Theme.Muted,
+                Font = Theme.Ui(8.5F),
+                AutoSize = false,
+                Size = new Size(320, 22),
+                Location = new Point(C1 + 430, y + 1)
+            };
+            card.Controls.Add(_lblAprsState);
+            card.Controls.Add(_lblAprsLast);
+            y += 30;
+
+            var hint = new Label
+            {
+                Text = "说明：登录格式 user 呼号 pass 校验码 vers MMDVM-Panel；Passcode 按基础呼号（去掉 -SSID）算，可用上面「自动算 Passcode」。\r\n" +
+                       "上传内容：位置包（!纬度/经度&备注）+ 状态包（>备注 online）按间隔重复，同时保活；勾上「通联时也上传」后，收到新呼号再发一条 >RX 摘要。\r\n" +
+                       "位置来源选「系统定位」会跟随 Windows 定位，取不到时自动退回上面的固定坐标；坐标留空就只发状态、不暴露位置。频率取配置里的发射频率。",
+                ForeColor = Theme.Muted,
+                Font = Theme.Ui(8.5F),
+                AutoSize = false,
+                Size = new Size(1000, 62),
+                Location = new Point(20, y)
+            };
+            card.Controls.Add(hint);
+            card.Height = y + 72;
+
+            var logCard = new Card { Dock = DockStyle.Fill };
+            var aprsLogTitle = new Label
+            {
+                Text = "APRS 报文日志",
+                Font = Theme.Ui(9F, FontStyle.Bold),
+                ForeColor = Theme.Muted,
+                AutoSize = false,
+                Dock = DockStyle.Left,
+                Width = 200,
+                TextAlign = ContentAlignment.MiddleLeft
+            };
+            var aprsLogHead = new Panel { Dock = DockStyle.Top, Height = 30, BackColor = Theme.Card };
+            aprsLogHead.Controls.Add(aprsLogTitle);
+            _aprsLog = new RichTextBox
+            {
+                Dock = DockStyle.Fill,
+                BackColor = Color.FromArgb(10, 13, 17),
+                ForeColor = Theme.Text,
+                BorderStyle = BorderStyle.None,
+                Font = Theme.Mono(9F),
+                ReadOnly = true,
+                DetectUrls = false,
+                ScrollBars = RichTextBoxScrollBars.Vertical
+            };
+            logCard.Padding = new Padding(12, 6, 12, 12);
+            logCard.Controls.Add(_aprsLog);
+            logCard.Controls.Add(aprsLogHead);
+
+            _pageAprs.Controls.Add(card);
+            _pageAprs.Controls.Add(logCard);
+            _pageAprs.Controls.SetChildIndex(logCard, 0);
+            _pageAprs.Controls.SetChildIndex(card, 1);
+            card.Margin = new Padding(0, 0, 0, 12);
+            Controls.Add(_pageAprs);
+
+            _aprs = new AprsClient();
+            _aprs.Log = AprsLog;
+            _aprs.State = AprsState;
+            LoadAprsFromIni();
+        }
+
+        void AprsLog(string line)
+        {
+            if (_aprsLog == null) return;
+            try
+            {
+                if (_aprsLog.InvokeRequired)
+                {
+                    try { _aprsLog.BeginInvoke((Action)(() => AprsLog(line))); } catch { }
+                    return;
+                }
+                if (_aprsLog.Lines.Length > 800) _aprsLog.Clear();
+                _aprsLog.AppendText(DateTime.Now.ToString("HH:mm:ss") + "  " + line + "\r\n");
+                _aprsLog.SelectionStart = _aprsLog.TextLength;
+                _aprsLog.ScrollToCaret();
+            }
+            catch { }
+        }
+
+        void AprsState(bool online, string text)
+        {
+            if (IsDisposed) return;
+            try
+            {
+                BeginInvoke((Action)(() =>
+                {
+                    if (_lblAprsState == null) return;
+                    _lblAprsState.Text = "状态：" + text;
+                    _lblAprsState.ForeColor = online ? Theme.Green : Theme.Amber;
+                }));
+            }
+            catch { }
+        }
+
+        void RefreshAprsUi()
+        {
+            if (_lblAprsLast == null) return;
+            DateTime t = _aprs == null ? DateTime.MinValue : _aprs.LastSend;
+            _lblAprsLast.Text = t == DateTime.MinValue ? "上次上传：—" : "上次上传：" + t.ToString("HH:mm:ss");
+            _lblAprsState.Text = "状态：" + (_aprs != null && _aprs.Running ? (_aprs.Online ? "已连上 APRS-IS" : "连接中…") : "未启动");
+            _lblAprsState.ForeColor = (_aprs != null && _aprs.Online) ? Theme.Green : Theme.Muted;
+        }
+
+        AprsClient ReadAprsFromUi()
+        {
+            var c = new AprsClient();
+            c.Host = string.IsNullOrEmpty(_txtAprsHost.Text.Trim()) ? "rotate.aprs2.net" : _txtAprsHost.Text.Trim();
+            int p;
+            c.Port = int.TryParse(_txtAprsPort.Text.Trim(), out p) ? p : 14580;
+            c.Call = _txtAprsCall.Text.Trim();
+            c.Pass = _txtAprsPass.Text.Trim();
+            double d;
+            c.Lat = double.TryParse(_txtAprsLat.Text.Trim(), out d) ? d : 0;
+            c.Lon = double.TryParse(_txtAprsLon.Text.Trim(), out d) ? d : 0;
+            c.Comment = _txtAprsComment.Text.Trim();
+            c.Freq = _ini.Get("Info", "TXFrequency");
+            int m;
+            c.IntervalMin = int.TryParse(_txtAprsMin.Text.Trim(), out m) && m > 0 ? m : 10;
+            c.UseGps = _cboAprsSrc.SelectedIndex == 1;
+            c.SendQso = _chkAprsQso.Checked;
+            return c;
+        }
+
+        void StartAprs()
+        {
+            var c = ReadAprsFromUi();
+            if (c.Call.Length == 0) { MessageBox.Show(this, "APRS 呼号不能为空。热点的呼号加个 SSID，例如 BD7MSL-10。"); return; }
+            if (c.Pass.Length == 0) { MessageBox.Show(this, "Passcode 不能为空，点「自动算 Passcode」即可。"); return; }
+            StopAprs();
+            _aprs = c;
+            _aprs.Log = AprsLog;
+            _aprs.State = AprsState;
+            if (c.UseGps)
+            {
+                double la, lo;
+                if (WinGps.TryGet(out la, out lo))
+                {
+                    c.Lat = la; c.Lon = lo;
+                    AprsLog("已取到系统定位：" + la.ToString("0.0000") + ", " + lo.ToString("0.0000"));
+                }
+                else
+                {
+                    AprsLog("系统定位不可用或未授权，本次先按固定坐标 " + c.Lat.ToString("0.0000") + ", " + c.Lon.ToString("0.0000") + " 发送");
+                }
+            }
+            _aprs.Start();
+            SaveAprsToIni();
+            AprsLog("开始上传：" + c.Call + " → " + c.Host + ":" + c.Port + "，间隔 " + c.IntervalMin + " 分钟");
+            RefreshAprsUi();
+        }
+
+        void StopAprs()
+        {
+            if (_aprs != null) _aprs.Stop();
+            RefreshAprsUi();
+        }
+
+        void LoadAprsFromIni()
+        {
+            if (_txtAprsHost == null) return;
+            _txtAprsHost.Text = _ini.Get("APRS", "Host", "rotate.aprs2.net");
+            _txtAprsPort.Text = _ini.Get("APRS", "Port", "14580");
+            string call = _ini.Get("APRS", "Call");
+            if (call.Length == 0)
+            {
+                string baseCall = _ini.Get("General", "Callsign");
+                call = baseCall.Length > 0 ? baseCall + "-10" : "";
+            }
+            _txtAprsCall.Text = call;
+            string pass = _ini.Get("APRS", "Pass");
+            if (pass.Length == 0 && call.Length > 0) pass = AprsClient.PasscodeOf(call).ToString();
+            _txtAprsPass.Text = pass;
+            _txtAprsLat.Text = _ini.Get("APRS", "Lat");
+            _txtAprsLon.Text = _ini.Get("APRS", "Lon");
+            _txtAprsComment.Text = _ini.Get("APRS", "Comment", "MMDVM DMR");
+            _txtAprsMin.Text = _ini.Get("APRS", "Interval", "10");
+            _chkAprs.Checked = _ini.Get("APRS", "Enable") == "1";
+            _cboAprsSrc.SelectedIndex = _ini.Get("APRS", "Source") == "gps" ? 1 : 0;
+            _chkAprsQso.Checked = _ini.Get("APRS", "Qso", "1") == "1";
+        }
+
+        void SaveAprsToIni()
+        {
+            if (_txtAprsHost == null) return;
+            _ini.Set("APRS", "Enable", _chkAprs.Checked ? "1" : "0");
+            _ini.Set("APRS", "Host", _txtAprsHost.Text.Trim());
+            _ini.Set("APRS", "Port", _txtAprsPort.Text.Trim());
+            _ini.Set("APRS", "Call", _txtAprsCall.Text.Trim());
+            _ini.Set("APRS", "Pass", _txtAprsPass.Text.Trim());
+            _ini.Set("APRS", "Lat", _txtAprsLat.Text.Trim());
+            _ini.Set("APRS", "Lon", _txtAprsLon.Text.Trim());
+            _ini.Set("APRS", "Comment", _txtAprsComment.Text.Trim());
+            _ini.Set("APRS", "Interval", _txtAprsMin.Text.Trim());
+            _ini.Set("APRS", "Source", _cboAprsSrc.SelectedIndex == 1 ? "gps" : "fix");
+            _ini.Set("APRS", "Qso", _chkAprsQso.Checked ? "1" : "0");
+            try { _ini.Save(); } catch (Exception ex) { Warn("APRS 设置写进 MMDVM.ini 失败：" + ex.Message); }
         }
 
         // ---------- 关于 / 更新 ----------
@@ -2033,6 +2358,56 @@ namespace MmDvmPanel
             return tb;
         }
 
+        // 两列布局用：输入框放在指定 x，标签右对齐在它左边
+        TextBox AddFieldAt(Control card, int x, int y, string label, int w)
+        {
+            card.Controls.Add(new Label
+            {
+                Text = label,
+                ForeColor = Theme.Muted,
+                AutoSize = false,
+                Size = new Size(x - 18, 22),
+                TextAlign = ContentAlignment.MiddleRight,
+                Location = new Point(12, y + 4)
+            });
+            var tb = new TextBox
+            {
+                BackColor = Theme.CardAlt,
+                ForeColor = Theme.Text,
+                BorderStyle = BorderStyle.FixedSingle,
+                Font = Theme.Ui(9.5F),
+                Width = w,
+                Location = new Point(x, y)
+            };
+            card.Controls.Add(tb);
+            return tb;
+        }
+
+        ComboBox AddComboAt(Control card, int x, int y, string label, int w)
+        {
+            card.Controls.Add(new Label
+            {
+                Text = label,
+                ForeColor = Theme.Muted,
+                AutoSize = false,
+                Size = new Size(x - 18, 22),
+                TextAlign = ContentAlignment.MiddleRight,
+                Location = new Point(12, y + 4)
+            });
+            var cb = new ComboBox
+            {
+                DropDownStyle = ComboBoxStyle.DropDownList,
+                FlatStyle = FlatStyle.Flat,
+                BackColor = Theme.CardAlt,
+                ForeColor = Theme.Text,
+                Font = Theme.Ui(9.5F),
+                Width = w,
+                Location = new Point(x, y)
+            };
+            card.Controls.Add(cb);
+            return cb;
+        }
+
         ComboBox AddComboField(Control card, ref int y, string label, int w)
         {
             card.Controls.Add(new Label
@@ -2631,6 +3006,8 @@ namespace MmDvmPanel
             if (!string.IsNullOrEmpty(src)) meta.Add(src);
             meta.Add(DateTime.Now.ToString("HH:mm:ss"));
             _rcMeta.Text = string.Join("   ·   ", meta.ToArray());
+
+            if (_aprs != null && _aprs.Running) _aprs.Qso(string.IsNullOrEmpty(display) ? call : display, target, src);
         }
 
         // 把右栏当前这条搬到左栏
@@ -2698,6 +3075,16 @@ namespace MmDvmPanel
         void Tick()
         {
             if (_proc == null) TailExternalLog();
+            // APRS 跟随系统定位时，每 15 秒刷一次坐标
+            if (_aprs != null && _aprs.Running && _aprs.UseGps)
+            {
+                if (++_gpsTick >= 15)
+                {
+                    _gpsTick = 0;
+                    double la, lo;
+                    if (WinGps.TryGet(out la, out lo)) { _aprs.Lat = la; _aprs.Lon = lo; }
+                }
+            }
             if (_lastCall != DateTime.MinValue)
             {
                 int sec = (int)(DateTime.Now - _lastCall).TotalSeconds;
@@ -2797,7 +3184,8 @@ namespace MmDvmPanel
 
         protected override void OnFormClosing(FormClosingEventArgs e)
         {
-            // 不杀子进程，允许面板关闭后设备继续运行
+            // 不杀子进程，允许面板关闭后设备继续运行；APRS 上传线程要收掉
+            try { if (_aprs != null) _aprs.Stop(); } catch { }
             base.OnFormClosing(e);
         }
     }
@@ -2957,6 +3345,232 @@ namespace MmDvmPanel
             };
             b.FlatAppearance.BorderSize = 0;
             return b;
+        }
+    }
+
+    // APRS-IS 上传：登录后发一条位置包 + 一条状态包，之后按间隔重复（同时保活）
+    class AprsClient
+    {
+        public string Host = "rotate.aprs2.net";
+        public int Port = 14580;
+        public string Call = "";
+        public string Pass = "";
+        public double Lat, Lon;
+        public string Comment = "MMDVM DMR";
+        public string Freq = "";
+        public int IntervalMin = 10;
+        public bool UseGps;
+        public bool SendQso = true;
+        DateTime _lastQso = DateTime.MinValue;
+        string _lastQsoCall = "";
+        public Action<string> Log = delegate { };
+        public Action<bool, string> State = delegate { };
+
+        TcpClient _tcp;
+        StreamWriter _w;
+        Thread _th;
+        volatile bool _run;
+        volatile bool _online;
+        DateTime _last = DateTime.MinValue;
+
+        public bool Running { get { return _run; } }
+        public bool Online { get { return _online; } }
+        public DateTime LastSend { get { return _last; } }
+
+        // 标准 APRS passcode：呼号去 SSID 后异或，取低 15 位
+        public static int PasscodeOf(string call)
+        {
+            if (string.IsNullOrEmpty(call)) return -1;
+            string c = call.Trim().ToUpperInvariant();
+            int dash = c.IndexOf('-');
+            if (dash > 0) c = c.Substring(0, dash);
+            int h = 0x73e2;
+            for (int i = 0; i < c.Length; i += 2)
+            {
+                h ^= (c[i] << 8);
+                if (i + 1 < c.Length) h ^= c[i + 1];
+            }
+            return h & 0x7fff;
+        }
+
+        string Coords()
+        {
+            double la = Math.Abs(Lat), lo = Math.Abs(Lon);
+            int lad = (int)la, lod = (int)lo;
+            return string.Format("{0:00}{1:00.00}{2}/{3:000}{4:00.00}{5}",
+                lad, (la - lad) * 60, Lat >= 0 ? 'N' : 'S',
+                lod, (lo - lod) * 60, Lon >= 0 ? 'E' : 'W');
+        }
+
+        string Tail()
+        {
+            var sb = new StringBuilder();
+            sb.Append(Comment.Length > 0 ? Comment : "MMDVM DMR");
+            double hz;
+            if (Freq.Length > 0 && double.TryParse(Freq, out hz) && hz > 0)
+                sb.Append(' ').Append((hz / 1000000.0).ToString("0.000")).Append("MHz");
+            return sb.ToString();
+        }
+
+        public string PositionPacket()
+        {
+            if (Lat == 0 && Lon == 0) return null;   // 没填坐标就只发状态
+            return Call + ">APRS,TCPIP*:!" + Coords() + "&" + Tail();
+        }
+
+        public string StatusPacket()
+        {
+            return Call + ">APRS,TCPIP*:>" + Tail() + " online";
+        }
+
+        // 收到新呼号时发一条通联摘要，同一个呼号 60 秒内只发一次
+        public void Qso(string call, string target, string src)
+        {
+            if (!SendQso || !_run || _w == null) return;
+            if (string.IsNullOrEmpty(call)) return;
+            if (call == _lastQsoCall && (DateTime.Now - _lastQso).TotalSeconds < 60) return;
+            _lastQsoCall = call;
+            _lastQso = DateTime.Now;
+            string t = (target ?? "").Trim();
+            string s = (src ?? "").Trim();
+            if (s == "网络") s = "NET";
+            else if (s == "射频") s = "RF";
+            var sb = new StringBuilder();
+            sb.Append("RX ").Append(call);
+            if (t.Length > 0) sb.Append(' ').Append(t);
+            if (s.Length > 0) sb.Append(' ').Append(s);
+            Send(Call + ">APRS,TCPIP*:>" + sb.ToString());
+        }
+
+        public void Start()
+        {
+            if (_run) return;
+            _run = true;
+            _th = new Thread(Loop) { IsBackground = true };
+            _th.Start();
+        }
+
+        public void Stop()
+        {
+            _run = false;
+            _online = false;
+            try { if (_w != null) _w.Flush(); } catch { }
+            try { if (_tcp != null) _tcp.Close(); } catch { }
+            _w = null;
+            _tcp = null;
+            State(false, "已停止");
+        }
+
+        bool Send(string line)
+        {
+            if (line == null) return false;
+            try
+            {
+                if (_w == null) return false;
+                _w.WriteLine(line);
+                _w.Flush();
+                _last = DateTime.Now;
+                Log("> " + line);
+                return true;
+            }
+            catch (Exception ex) { Log("× 发送失败：" + ex.Message); return false; }
+        }
+
+        void Loop()
+        {
+            while (_run)
+            {
+                try
+                {
+                    Log("连接 " + Host + ":" + Port + " …");
+                    _tcp = new TcpClient();
+                    _tcp.Connect(Host, Port);
+                    var st = _tcp.GetStream();
+                    var rd = new StreamReader(st, Encoding.ASCII);
+                    _w = new StreamWriter(st, Encoding.ASCII) { AutoFlush = true, NewLine = "\r\n" };
+                    string login = "user " + Call + " pass " + Pass + " vers MMDVM-Panel 1.20";
+                    _w.WriteLine(login);
+                    Log("> " + login);
+                    State(true, "已连上 " + Host + "，等待确认");
+                    var sender = new Thread(SendLoop) { IsBackground = true };
+                    sender.Start();
+                    string line;
+                    while (_run && (line = rd.ReadLine()) != null)
+                    {
+                        line = line.Trim();
+                        if (line.Length == 0) continue;
+                        Log("< " + line);
+                        if (line.StartsWith("# logresp"))
+                        {
+                            if (line.IndexOf("unverified", StringComparison.OrdinalIgnoreCase) >= 0)
+                            { _online = false; State(false, "Passcode 不对：服务器只让读，发不出去"); }
+                            else if (line.IndexOf("verified", StringComparison.OrdinalIgnoreCase) >= 0)
+                            { _online = true; State(true, "已登录 APRS-IS，正在上传"); }
+                        }
+                    }
+                }
+                catch (Exception ex) { Log("× " + ex.Message); }
+                _online = false;
+                _w = null;
+                try { if (_tcp != null) _tcp.Close(); } catch { }
+                if (_run)
+                {
+                    State(false, "连接断开，5 秒后重连");
+                    Log("连接断开，5 秒后重连…");
+                    Thread.Sleep(5000);
+                }
+            }
+        }
+
+        void SendLoop()
+        {
+            Send(PositionPacket());
+            Send(StatusPacket());
+            while (_run)
+            {
+                Thread.Sleep(30000);
+                if (!_run) break;
+                if ((DateTime.Now - _last).TotalMinutes >= Math.Max(1, IntervalMin))
+                {
+                    Send(PositionPacket());
+                    Send(StatusPacket());
+                }
+            }
+        }
+    }
+
+    // Windows 系统定位（System.Device），用反射调，不依赖编译期引用
+    static class WinGps
+    {
+        static object _watcher;
+        static Type _type;
+        static bool _started;
+
+        public static bool TryGet(out double lat, out double lon)
+        {
+            lat = 0; lon = 0;
+            try
+            {
+                if (!_started)
+                {
+                    _type = Type.GetType("System.Device.Location.GeoCoordinateWatcher, System.Device", false);
+                    if (_type == null) return false;
+                    _watcher = Activator.CreateInstance(_type);
+                    _type.GetMethod("Start").Invoke(_watcher, null);
+                    _started = true;
+                }
+                object pos = _type.GetProperty("Position").GetValue(_watcher, null);
+                if (pos == null) return false;
+                object loc = pos.GetType().GetProperty("Location").GetValue(pos, null);
+                if (loc == null) return false;
+                var la = loc.GetType().GetProperty("Latitude");
+                var lo = loc.GetType().GetProperty("Longitude");
+                if (la == null || lo == null) return false;
+                lat = (double)la.GetValue(loc, null);
+                lon = (double)lo.GetValue(loc, null);
+                return Math.Abs(lat) > 0.0001 && Math.Abs(lon) > 0.0001;
+            }
+            catch { return false; }
         }
     }
 
