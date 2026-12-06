@@ -99,7 +99,7 @@ namespace MmDvmPanel
         Label _lblUpd;
         string _pkgUrl = "";
         string _manVer = "";
-        const string AppVersion = "1.14";
+        const string AppVersion = "1.16";
         // 内置在 exe 里的主机程序与默认配置：首次运行自动释放，做到“下一个 exe 就能跑”
         const string ResHost = "MMDVMHost.exe";
         const string ResIni = "MMDVM.ini";
@@ -420,14 +420,14 @@ namespace MmDvmPanel
 
             var c3 = new Card { Dock = DockStyle.Fill };
             AddCardTitle(c3, "实时活动");
-            _dotRx = new Panel { Size = new Size(14, 14), Location = new Point(20, 46) };
-            _dotTx = new Panel { Size = new Size(14, 14), Location = new Point(20, 72) };
+            _dotRx = new Panel { Size = new Size(16, 16), Location = new Point(20, 44) };
+            _dotTx = new Panel { Size = new Size(16, 16), Location = new Point(20, 72) };
             _dotRx.Paint += DotPaint;
             _dotTx.Paint += DotPaint;
             c3.Controls.Add(_dotRx);
             c3.Controls.Add(_dotTx);
-            c3.Controls.Add(new Label { Text = "接收", ForeColor = Theme.Muted, AutoSize = true, Location = new Point(44, 44) });
-            c3.Controls.Add(new Label { Text = "发射", ForeColor = Theme.Muted, AutoSize = true, Location = new Point(44, 70) });
+            c3.Controls.Add(new Label { Text = "接收", ForeColor = Theme.Text, AutoSize = true, Font = Theme.Ui(11F, FontStyle.Bold), Location = new Point(44, 40) });
+            c3.Controls.Add(new Label { Text = "发射", ForeColor = Theme.Text, AutoSize = true, Font = Theme.Ui(11F, FontStyle.Bold), Location = new Point(44, 68) });
             c3.Controls.Add(new Label
             {
                 Text = "提示：界面通过读取程序输出实时刷新，\r\n关闭面板不影响设备运行。",
@@ -449,7 +449,7 @@ namespace MmDvmPanel
 
             var right = new Panel { Dock = DockStyle.Fill, BackColor = Theme.Bg, Padding = new Padding(14, 0, 0, 0) };
 
-            var gridCard = new Card { Dock = DockStyle.Top, Height = 320 };
+            var gridCard = new Card { Dock = DockStyle.Top, Height = 372 };
             var gridTitle = new Label
             {
                 Text = "通联记录",
@@ -472,14 +472,14 @@ namespace MmDvmPanel
                 SelectionMode = DataGridViewSelectionMode.FullRowSelect,
                 MultiSelect = false,
                 AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill,
-                ColumnHeadersHeight = 32,
-                RowTemplate = { Height = 28 },
-                Font = Theme.Ui(9F)
+                ColumnHeadersHeight = 40,
+                RowTemplate = { Height = 34 },
+                Font = Theme.Ui(11F)
             };
             _grid.ColumnHeadersDefaultCellStyle.BackColor = Theme.CardAlt;
             _grid.ColumnHeadersDefaultCellStyle.ForeColor = Theme.Muted;
             _grid.ColumnHeadersDefaultCellStyle.SelectionBackColor = Theme.CardAlt;
-            _grid.ColumnHeadersDefaultCellStyle.Font = Theme.Ui(8.5F);
+            _grid.ColumnHeadersDefaultCellStyle.Font = Theme.Ui(10F);
             _grid.DefaultCellStyle.BackColor = Theme.Card;
             _grid.DefaultCellStyle.ForeColor = Theme.Text;
             _grid.DefaultCellStyle.SelectionBackColor = Color.FromArgb(35, 45, 58);
@@ -490,6 +490,7 @@ namespace MmDvmPanel
             _grid.Columns.Add("src", "来源");
             _grid.Columns["t"].FillWeight = 18;
             _grid.Columns["call"].FillWeight = 26;
+            _grid.Columns["call"].DefaultCellStyle.Font = Theme.Ui(11F, FontStyle.Bold);
             _grid.Columns["tg"].FillWeight = 32;
             _grid.Columns["src"].FillWeight = 24;
             gridTitle.Dock = DockStyle.Left;
@@ -655,7 +656,7 @@ namespace MmDvmPanel
             {
                 Text = "当前版本 v" + AppVersion + "，点「检查更新」查看有没有新版本。",
                 ForeColor = Theme.Muted,
-                Font = Theme.Ui(9F),
+                Font = Theme.Ui(11F),
                 AutoSize = false,
                 Size = new Size(900, 26),
                 Location = new Point(20, y + 48)
@@ -1202,7 +1203,7 @@ namespace MmDvmPanel
                 AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill,
                 ColumnHeadersHeight = 30,
                 RowTemplate = { Height = 26 },
-                Font = Theme.Ui(9F),
+                Font = Theme.Ui(11F),
                 Location = new Point(14, 112),
                 Size = new Size(cardSrv.Width - 28, cardSrv.Height - 126),
                 Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right | AnchorStyles.Bottom
@@ -1245,7 +1246,7 @@ namespace MmDvmPanel
             {
                 Text = "",
                 ForeColor = Theme.Text,
-                Font = Theme.Ui(9F),
+                Font = Theme.Ui(11F),
                 AutoSize = false,
                 Size = new Size(760, 22),
                 Location = new Point(16, 42)
@@ -2494,7 +2495,7 @@ namespace MmDvmPanel
                 ForeColor = fg,
                 FlatStyle = FlatStyle.Flat,
                 Size = new Size(w, h),
-                Font = Theme.Ui(9F),
+                Font = Theme.Ui(11F),
                 Cursor = Cursors.Hand,
                 TabStop = false
             };

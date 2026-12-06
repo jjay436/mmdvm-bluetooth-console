@@ -30,6 +30,7 @@ import android.widget.ListView;
 import android.widget.ScrollView;
 import android.widget.Spinner;
 import android.widget.TextView;
+import android.widget.Toast;
 
 import java.io.BufferedReader;
 import java.io.File;
@@ -660,6 +661,21 @@ public class MainActivity extends Activity implements HostCore.Sink {
         row.addView(bReset);
         box.addView(row);
 
+        LinearLayout row2 = new LinearLayout(this);
+        row2.setOrientation(LinearLayout.HORIZONTAL);
+        row2.setPadding(0, dp(4), 0, 0);
+
+        Button bUpdate = makeButton("更新列表");
+        bUpdate.setTextSize(13);
+        bUpdate.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        row2.addView(bUpdate);
+
+        Button bAdd = makeButton("添加服务器");
+        bAdd.setTextSize(13);
+        bAdd.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        row2.addView(bAdd);
+        box.addView(row2);
+
         TextView tip = new TextView(this);
         tip.setText("点一行即把它填进 [DMR Network]。检测是对每台做一次 TCP 62031 探测（并发 8、1.5 秒超时）；"
                 + "显示「主机可达」= 域名通但端口连不上，「超时/离线」多为网络或防火墙。探测失败不代表不能用，以日志 Logged into the master 为准。");
@@ -718,6 +734,43 @@ public class MainActivity extends Activity implements HostCore.Sink {
             }
         });
 
+        bUpdate.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                bUpdate.setEnabled(false);
+                tvStat.setText("正在从发布页拉取 servers.csv…");
+                updateServerList(all, tvStat, etFilter, cbOnline, shown, shownRef, ad, new Runnable() {
+                    public void run() { bUpdate.setEnabled(true); }
+                });
+            }
+        });
+
+        bAdd.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                editServerDialog(null, all, tvStat, etFilter, cbOnline, shown, shownRef, ad);
+            }
+        });
+
+        lv.setOnItemLongClickListener(new AdapterView.OnItemLongClickListener() {
+            public boolean onItemLongClick(AdapterView<?> p, View v, int pos, long id) {
+                if (pos < 0 || pos >= shownRef.size()) return false;
+                final BmServers.Entry e = shownRef.get(pos);
+                new AlertDialog.Builder(MainActivity.this)
+                        .setTitle(e.id + " " + e.region + "   " + e.host + ":" + e.port)
+                        .setItems(new String[] { "填入配置", "编辑这台", "删除这台" },
+                                new android.content.DialogInterface.OnClickListener() {
+                                    public void onClick(android.content.DialogInterface d, int which) {
+                                        if (which == 1) {
+                                            editServerDialog(e, all, tvStat, etFilter, cbOnline, shown, shownRef, ad);
+                                        } else if (which == 2) {
+                                            confirmDeleteServer(e, all, tvStat, etFilter, cbOnline, shown, shownRef, ad);
+                                        }
+                                    }
+                                })
+                        .show();
+                return true;
+            }
+        });
+
         bReset.setOnClickListener(new View.OnClickListener() {
             public void onClick(View v) {
                 all.clear();
@@ -765,6 +818,174 @@ public class MainActivity extends Activity implements HostCore.Sink {
             dlg.getWindow().setLayout((int) (getResources().getDisplayMetrics().widthPixels * 0.95),
                     ViewGroup.LayoutParams.WRAP_CONTENT);
         } catch (Throwable ignored) { }
+    }
+
+    // ---------- 服务器列表维护 ----------
+
+    private void updateServerList(final List<BmServers.Entry> all, final TextView tvStat,
+                                  final EditText etFilter, final CheckBox cbOnline,
+                                  final List<String> shown, final List<BmServers.Entry> shownRef,
+                                  final DarkAdapter ad, final Runnable done) {
+        new Thread(new Runnable() {
+            public void run() {
+                String msg;
+                try {
+                    java.net.URL u = new java.net.URL(
+                            "https://github.com/jjay436/mmdvm-bluetooth-console/releases/latest/download/servers.csv");
+                    java.net.HttpURLConnection cn = (java.net.HttpURLConnection) u.openConnection();
+                    cn.setConnectTimeout(8000);
+                    cn.setReadTimeout(15000);
+                    cn.setInstanceFollowRedirects(true);
+                    cn.setRequestProperty("User-Agent", "MMDVMPhoneHost");
+                    java.io.BufferedReader r = new java.io.BufferedReader(
+                            new java.io.InputStreamReader(cn.getInputStream(), "UTF-8"));
+                    List<BmServers.Entry> remote = new ArrayList<BmServers.Entry>();
+                    String line;
+                    while ((line = r.readLine()) != null) {
+                        line = line.trim();
+                        if (line.length() == 0 || line.startsWith("#")) continue;
+                        String[] p = line.split(",");
+                        if (p.length < 4) continue;
+                        if (p[0].trim().equalsIgnoreCase("id")) continue;
+                        String host = p[3].trim();
+                        if (host.length() == 0) continue;
+                        int port = BmServers.BM_PORT;
+                        try { port = Integer.parseInt(p[2].trim()); } catch (Throwable ignored) { }
+                        remote.add(new BmServers.Entry(p[0].trim(), p[1].trim(), host, port));
+                    }
+                    r.close();
+                    if (remote.isEmpty()) throw new Exception("发布页里的 servers.csv 是空的");
+                    int added = 0, changed = 0;
+                    for (BmServers.Entry n : remote) {
+                        BmServers.Entry hit = null;
+                        for (BmServers.Entry e : all) {
+                            if (e.host.equalsIgnoreCase(n.host)) { hit = e; break; }
+                        }
+                        if (hit == null) {
+                            all.add(n);
+                            added++;
+                        } else {
+                            if (!hit.id.equals(n.id) || !hit.region.equals(n.region) || hit.port != n.port) changed++;
+                            hit.id = n.id;
+                            hit.region = n.region;
+                            hit.port = n.port;
+                        }
+                    }
+                    BmServers.save(MainActivity.this, all);
+                    msg = "服务器列表已更新：新增 " + added + " 台，改动 " + changed + " 台，本地共 " + all.size() + " 台";
+                } catch (Throwable t) {
+                    msg = "更新失败：" + t.getMessage();
+                }
+                final String m = msg;
+                runOnUiThread(new Runnable() {
+                    public void run() {
+                        refreshSrvList(all, shown, shownRef, ad, etFilter.getText().toString(),
+                                cbOnline.isChecked(), tvStat);
+                        tvStat.setText(m);
+                        appendLog(m);
+                        if (done != null) done.run();
+                    }
+                });
+            }
+        }).start();
+    }
+
+    private EditText srvField(LinearLayout box, String hint, String value) {
+        EditText et = new EditText(this);
+        et.setHint(hint);
+        et.setSingleLine(true);
+        et.setText(value == null ? "" : value);
+        et.setTextSize(13);
+        et.setTextColor(Color.parseColor("#CFD8DC"));
+        et.setHintTextColor(Color.parseColor("#607D8B"));
+        et.setBackgroundColor(Color.parseColor("#0B0F14"));
+        et.setPadding(dp(8), dp(6), dp(8), dp(6));
+        box.addView(et);
+        return et;
+    }
+
+    private void editServerDialog(final BmServers.Entry target, final List<BmServers.Entry> all,
+                                  final TextView tvStat, final EditText etFilter, final CheckBox cbOnline,
+                                  final List<String> shown, final List<BmServers.Entry> shownRef,
+                                  final DarkAdapter ad) {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(14), dp(8), dp(14), dp(4));
+
+        final EditText etId = srvField(box, "编号（4 位，如 4602；自建可写 9999）", target == null ? "" : target.id);
+        final EditText etRegion = srvField(box, "区域（如 中国）", target == null ? "" : target.region);
+        final EditText etHost = srvField(box, "地址（如 4602.master.brandmeister.network）", target == null ? "" : target.host);
+        final EditText etPort = srvField(box, "端口（默认 62031）", target == null ? "62031" : String.valueOf(target.port));
+
+        final AlertDialog d = new AlertDialog.Builder(this)
+                .setTitle(target == null ? "添加服务器" : "编辑服务器")
+                .setView(box)
+                .setNegativeButton("取消", null)
+                .setPositiveButton("保存", null)
+                .create();
+        d.setOnShowListener(new android.content.DialogInterface.OnShowListener() {
+            public void onShow(android.content.DialogInterface di) {
+                ((AlertDialog) di).getButton(AlertDialog.BUTTON_POSITIVE)
+                        .setOnClickListener(new View.OnClickListener() {
+                            public void onClick(View v) {
+                                String id = etId.getText().toString().trim();
+                                String region = etRegion.getText().toString().trim();
+                                String host = etHost.getText().toString().trim();
+                                String ps = etPort.getText().toString().trim();
+                                if (id.length() == 0 || host.length() == 0) {
+                                    Toast.makeText(MainActivity.this, "编号和地址不能为空", Toast.LENGTH_SHORT).show();
+                                    return;
+                                }
+                                int port;
+                                try { port = Integer.parseInt(ps.length() == 0 ? "62031" : ps); }
+                                catch (Throwable t) { port = -1; }
+                                if (port < 1 || port > 65535) {
+                                    Toast.makeText(MainActivity.this, "端口要写 1–65535", Toast.LENGTH_SHORT).show();
+                                    return;
+                                }
+                                if (region.length() == 0) region = "自建";
+                                if (target == null) {
+                                    all.add(new BmServers.Entry(id, region, host, port));
+                                    appendLog("已添加服务器 " + id + " " + region + " " + host + ":" + port);
+                                } else {
+                                    target.id = id;
+                                    target.region = region;
+                                    target.host = host;
+                                    target.port = port;
+                                    appendLog("已修改服务器 " + id + " " + region + " " + host + ":" + port);
+                                }
+                                BmServers.save(MainActivity.this, all);
+                                refreshSrvList(all, shown, shownRef, ad, etFilter.getText().toString(),
+                                        cbOnline.isChecked(), tvStat);
+                                tvStat.setText("已保存    " + DataTools.currentMaster(iniFile()));
+                                d.dismiss();
+                            }
+                        });
+            }
+        });
+        d.show();
+    }
+
+    private void confirmDeleteServer(final BmServers.Entry e, final List<BmServers.Entry> all,
+                                     final TextView tvStat, final EditText etFilter, final CheckBox cbOnline,
+                                     final List<String> shown, final List<BmServers.Entry> shownRef,
+                                     final DarkAdapter ad) {
+        new AlertDialog.Builder(this)
+                .setTitle("删除这台服务器？")
+                .setMessage(e.id + " " + e.region + "\n" + e.host + ":" + e.port
+                        + "\n\n只从列表里删掉，不影响配置里当前使用的主服务器。")
+                .setNegativeButton("取消", null)
+                .setPositiveButton("删除", new android.content.DialogInterface.OnClickListener() {
+                    public void onClick(android.content.DialogInterface d, int w) {
+                        all.remove(e);
+                        BmServers.save(MainActivity.this, all);
+                        appendLog("已删除服务器 " + e.id + " " + e.host);
+                        refreshSrvList(all, shown, shownRef, ad, etFilter.getText().toString(),
+                                cbOnline.isChecked(), tvStat);
+                        tvStat.setText("已删除    " + DataTools.currentMaster(iniFile()) + "   共 " + all.size() + " 台");
+                    }
+                })
+                .show();
     }
 
     // ---------- 呼号库 ----------
