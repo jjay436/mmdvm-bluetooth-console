@@ -64,12 +64,19 @@ public class MainActivity extends Activity implements HostCore.Sink {
     private TextView tvRx, tvTx;
     private boolean rxOn = false, txOn = false;
     private long rxAt = 0, txAt = 0;
+
+    // 最近通联卡片
+    private TextView tvRcCall, tvRcId, tvRcWhere, tvRcPos, tvRcMeta;
+    private String rcCall = "", rcGps = "", rcTarget = "", rcSrc = "", rcAlias = "";
+    private long rcAt = 0;
+    private boolean idsLoading = false;
     private final Handler actHandler = new Handler();
     private final Runnable actTick = new Runnable() {
         public void run() {
             if (rxOn && System.currentTimeMillis() - rxAt > 8000) setActivity(true, false);
             if (txOn && System.currentTimeMillis() - txAt > 8000) setActivity(false, false);
             redrawAct();
+            if (rcAt > 0) renderRecent();
             actHandler.postDelayed(this, 500);
         }
     };
@@ -134,6 +141,8 @@ public class MainActivity extends Activity implements HostCore.Sink {
         requestBtPermission();
         refreshDevices();
         redrawAct();
+        renderRecent();
+        ensureIds();
         actHandler.removeCallbacks(actTick);
         actHandler.post(actTick);
     }
@@ -142,6 +151,9 @@ public class MainActivity extends Activity implements HostCore.Sink {
     public void onConfigurationChanged(android.content.res.Configuration newConfig) {
         super.onConfigurationChanged(newConfig);
         String logText = tvLog == null ? "" : tvLog.getText().toString();
+        if (tvLog != null && tvLog.getParent() instanceof ViewGroup) {
+            ((ViewGroup) tvLog.getParent()).removeView(tvLog);
+        }
         String statusText = tvStatus == null ? "" : tvStatus.getText().toString();
         int statusColor = tvStatus == null ? Color.parseColor("#FFB74D") : tvStatus.getCurrentTextColor();
         int modePos = spMode == null ? 0 : spMode.getSelectedItemPosition();
@@ -164,6 +176,7 @@ public class MainActivity extends Activity implements HostCore.Sink {
         if (modePos > 0) spMode.setSelection(modePos);
         refreshDevices();
         redrawAct();
+        renderRecent();
         if (devKey != null) {
             int i = deviceKeys.indexOf(devKey);
             if (i >= 0) spDevice.setSelection(i);
@@ -341,54 +354,87 @@ public class MainActivity extends Activity implements HostCore.Sink {
         rowData.addView(btnRepair);
         col.addView(rowData);
 
-        // 日志工具行
+        // 工具行：日志进二级菜单
         LinearLayout rowLog = new LinearLayout(this);
         rowLog.setOrientation(LinearLayout.HORIZONTAL);
         rowLog.setPadding(0, dp(10), 0, 0);
 
-        Button btnCopy = makeButton("复制日志");
-        btnCopy.setTextSize(12);
-        btnCopy.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        btnCopy.setOnClickListener(new View.OnClickListener() {
-            public void onClick(View v) {
-                android.content.ClipboardManager cm =
-                        (android.content.ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
-                cm.setPrimaryClip(android.content.ClipData.newPlainText("MMDVM log", tvLog.getText().toString()));
-                setStatus("日志已复制到剪贴板", "#4FC3F7");
-            }
+        Button btnLog = makeButton("日志");
+        btnLog.setTextSize(12);
+        btnLog.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        btnLog.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) { openLogDialog(); }
         });
-        rowLog.addView(btnCopy);
-
-        Button btnClear = makeButton("清屏");
-        btnClear.setTextSize(12);
-        btnClear.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.6f));
-        btnClear.setOnClickListener(new View.OnClickListener() {
-            public void onClick(View v) { tvLog.setText(""); }
-        });
-        rowLog.addView(btnClear);
+        rowLog.addView(btnLog);
 
         Button btnAbout = makeButton("关于");
         btnAbout.setTextSize(12);
-        btnAbout.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.6f));
+        btnAbout.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         btnAbout.setOnClickListener(new View.OnClickListener() {
             public void onClick(View v) { openAbout(); }
         });
         rowLog.addView(btnAbout);
 
-        // 日志
-        ScrollView sv = new ScrollView(this);
-        LinearLayout.LayoutParams lpSv = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f);
-        lpSv.topMargin = dp(land ? 6 : 10);
-        sv.setLayoutParams(lpSv);
-        sv.setBackgroundColor(Color.parseColor("#0B0F14"));
+        // 原日志位置换成「最近通联」：呼号 / DMR ID / 城市 / 位置
+        LinearLayout cardCall = new LinearLayout(this);
+        cardCall.setOrientation(LinearLayout.VERTICAL);
+        cardCall.setBackground(makeCardBg("#151B23", "#2B3644"));
+        cardCall.setPadding(dp(12), dp(10), dp(12), dp(10));
+        LinearLayout.LayoutParams lpCard = land
+                ? new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
+                : new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lpCard.topMargin = dp(land ? 8 : 10);
+        cardCall.setLayoutParams(lpCard);
 
+        TextView rcTitle = new TextView(this);
+        rcTitle.setText("最近通联");
+        rcTitle.setTextColor(Color.parseColor("#7C8B9A"));
+        rcTitle.setTextSize(11);
+        cardCall.addView(rcTitle);
+
+        tvRcCall = new TextView(this);
+        tvRcCall.setText("—");
+        tvRcCall.setTextColor(Color.parseColor("#E6EDF3"));
+        tvRcCall.setTextSize(24);
+        tvRcCall.setTypeface(Typeface.DEFAULT_BOLD);
+        tvRcCall.setPadding(0, dp(6), 0, 0);
+        cardCall.addView(tvRcCall);
+
+        tvRcId = new TextView(this);
+        tvRcId.setText("DMR ID —");
+        tvRcId.setTextColor(Color.parseColor("#4FC3F7"));
+        tvRcId.setTextSize(13);
+        tvRcId.setPadding(0, dp(2), 0, 0);
+        cardCall.addView(tvRcId);
+
+        tvRcWhere = new TextView(this);
+        tvRcWhere.setText("城市 —");
+        tvRcWhere.setTextColor(Color.parseColor("#B0BEC5"));
+        tvRcWhere.setTextSize(13);
+        tvRcWhere.setPadding(0, dp(2), 0, 0);
+        cardCall.addView(tvRcWhere);
+
+        tvRcPos = new TextView(this);
+        tvRcPos.setText("位置 —");
+        tvRcPos.setTextColor(Color.parseColor("#8FA3B0"));
+        tvRcPos.setTextSize(12);
+        tvRcPos.setPadding(0, dp(2), 0, 0);
+        cardCall.addView(tvRcPos);
+
+        tvRcMeta = new TextView(this);
+        tvRcMeta.setText("等待接收…");
+        tvRcMeta.setTextColor(Color.parseColor("#607D8B"));
+        tvRcMeta.setTextSize(11);
+        tvRcMeta.setPadding(0, dp(6), 0, 0);
+        cardCall.addView(tvRcMeta);
+
+        // 日志 TextView 不进布局，只在二级菜单里挂出来
         tvLog = new TextView(this);
         tvLog.setTextSize(11);
         tvLog.setTextColor(Color.parseColor("#9CCC65"));
         tvLog.setTypeface(Typeface.MONOSPACE);
         tvLog.setPadding(dp(8), dp(8), dp(8), dp(8));
         tvLog.setMovementMethod(new ScrollingMovementMethod());
-        sv.addView(tvLog);
 
         TextView tip = new TextView(this);
         tip.setText("提示：点「自动识别」会自动挑出 MMDVM 设备（蓝牙按名字匹配，USB 认 CH340/CP210x/FTDI 芯片）。蓝牙模式先在系统里配对热点板；USB 模式用 OTG 线接板子并允许授权。运行中可直接锁屏，通知栏可停止。");
@@ -397,7 +443,7 @@ public class MainActivity extends Activity implements HostCore.Sink {
         tip.setPadding(0, dp(8), 0, 0);
 
         if (land) {
-            // 横屏：左边一列控件（放不下就自己滚动），右边整块给日志
+            // 横屏：左边一列控件（放不下就自己滚动），右边给最近通联
             LinearLayout leftScrollBox = new LinearLayout(this);
             leftScrollBox.setOrientation(LinearLayout.VERTICAL);
             leftScrollBox.addView(col);
@@ -419,16 +465,75 @@ public class MainActivity extends Activity implements HostCore.Sink {
             right.setLayoutParams(lpRight);
             rowLog.setPadding(0, 0, 0, 0);
             right.addView(rowLog);
-            right.addView(sv);
+            right.addView(cardCall);
             root.addView(right);
         } else {
             root.addView(col);
             root.addView(rowLog);
-            root.addView(sv);
+            root.addView(cardCall);
             root.addView(tip);
         }
 
         return root;
+    }
+
+    private android.graphics.drawable.GradientDrawable makeCardBg(String fill, String stroke) {
+        android.graphics.drawable.GradientDrawable g = new android.graphics.drawable.GradientDrawable();
+        g.setColor(Color.parseColor(fill));
+        g.setCornerRadius(dp(10));
+        if (stroke != null) {
+            g.setStroke(dp(1), Color.parseColor(stroke));
+        }
+        return g;
+    }
+
+    /** 日志二级菜单：全屏弹窗里看日志、复制、清屏 */
+    private void openLogDialog() {
+        if (tvLog.getParent() instanceof ViewGroup) {
+            ((ViewGroup) tvLog.getParent()).removeView(tvLog);
+        }
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+
+        ScrollView sv = new ScrollView(this);
+        sv.setBackgroundColor(Color.parseColor("#0B0F14"));
+        sv.addView(tvLog, new android.widget.FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        int h = (int) (getResources().getDisplayMetrics().heightPixels * 0.62);
+        box.addView(sv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, h));
+
+        LinearLayout bar = new LinearLayout(this);
+        bar.setOrientation(LinearLayout.HORIZONTAL);
+        bar.setPadding(0, dp(8), 0, 0);
+
+        Button btnCopy = makeButton("复制");
+        btnCopy.setTextSize(12);
+        btnCopy.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        btnCopy.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                android.content.ClipboardManager cm =
+                        (android.content.ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+                cm.setPrimaryClip(android.content.ClipData.newPlainText("MMDVM log", tvLog.getText().toString()));
+                setStatus("日志已复制到剪贴板", "#4FC3F7");
+            }
+        });
+        bar.addView(btnCopy);
+
+        Button btnClear = makeButton("清屏");
+        btnClear.setTextSize(12);
+        btnClear.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        btnClear.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) { tvLog.setText(""); }
+        });
+        bar.addView(btnClear);
+        box.addView(bar);
+
+        final AlertDialog dlg = new AlertDialog.Builder(this)
+                .setTitle("运行日志")
+                .setView(box)
+                .setPositiveButton("关闭", null)
+                .create();
+        dlg.show();
     }
 
     private Button makeButton(String text) {
@@ -499,6 +604,139 @@ public class MainActivity extends Activity implements HostCore.Sink {
         if (line.indexOf("network end of voice transmission") >= 0
                 || line.indexOf("network watchdog has expired") >= 0) { setActivity(false, false); return; }
         if (line.indexOf("end of voice transmission") >= 0 && line.indexOf("RF") >= 0) { setActivity(true, false); }
+    }
+
+    // ---------- 最近通联（呼号 / ID / 城市 / 位置） ----------
+
+    /** 从日志里抓最近一次通联的呼号、目标、GPS、别名 */
+    private void trackCall(String line) {
+        int iRf = line.indexOf("received RF voice header from ");
+        int iNw = line.indexOf("received network voice header from ");
+        int at = iRf >= 0 ? iRf : iNw;
+        if (at >= 0) {
+            String head = iRf >= 0 ? "received RF voice header from " : "received network voice header from ";
+            String rest = line.substring(at + head.length()).trim();
+            int to = rest.indexOf(" to ");
+            rcCall = to > 0 ? rest.substring(0, to).trim() : rest;
+            rcTarget = to > 0 ? rest.substring(to + 4).trim() : "";
+            rcSrc = iRf >= 0 ? "射频" : "网络";
+            rcGps = "";
+            rcAlias = "";
+            rcAt = System.currentTimeMillis();
+            renderRecent();
+            return;
+        }
+        if (line.indexOf("GPS position [") >= 0) {
+            int a = line.indexOf("GPS position [");
+            int b = line.indexOf(']', a);
+            if (b > a) {
+                rcGps = line.substring(a + "GPS position [".length(), b).trim();
+                renderRecent();
+            }
+            return;
+        }
+        if (line.indexOf("DMR Talker Alias") >= 0) {
+            int a = line.indexOf('\'');
+            int b = line.lastIndexOf('\'');
+            if (a >= 0 && b > a + 1) {
+                rcAlias = line.substring(a + 1, b).trim();
+                renderRecent();
+            }
+        }
+    }
+
+    private void renderRecent() {
+        if (tvRcCall == null) return;
+        String key = rcCall.length() > 0 ? rcCall : "—";
+        tvRcCall.setText(key);
+        tvRcCall.setTextColor(Color.parseColor(rcCall.length() > 0 ? "#E6EDF3" : "#607D8B"));
+
+        String[] f = rcCall.length() > 0 ? IdsLookup.find(rcCall) : null;
+        String id = IdsLookup.pick(f, 0);
+        if (id.length() == 0 && isDigits(rcCall)) id = rcCall;
+        String callFromDb = IdsLookup.pick(f, 1);
+        if (isDigits(rcCall) && callFromDb.length() > 0) {
+            tvRcCall.setText(callFromDb);
+        }
+        tvRcId.setText(id.length() > 0 ? ("DMR ID " + id) : "DMR ID —");
+
+        String where = IdsLookup.where(f);
+        if (rcCall.length() == 0) tvRcWhere.setText("城市 —");
+        else if (where.length() > 0) tvRcWhere.setText(where);
+        else if (IdsLookup.size() == 0) tvRcWhere.setText("城市 —（点「呼号库」下载后显示）");
+        else tvRcWhere.setText("城市 —（库里没有这条）");
+
+        String nm = IdsLookup.pick(f, 2);
+        if (nm.length() == 0) nm = rcAlias;
+        StringBuilder pos = new StringBuilder();
+        pos.append(rcGps.length() > 0 ? ("位置 " + rcGps) : "位置 —");
+        if (nm.length() > 0) pos.append("   ·   ").append(nm);
+        tvRcPos.setText(pos.toString());
+
+        StringBuilder meta = new StringBuilder();
+        if (rcTarget.length() > 0) meta.append("目标 ").append(rcTarget).append("   ·   ");
+        if (rcSrc.length() > 0) meta.append(rcSrc).append("   ·   ");
+        meta.append(agoText(System.currentTimeMillis() - rcAt));
+        tvRcMeta.setText(rcAt == 0 ? "等待接收…" : meta.toString());
+    }
+
+    private String agoText(long ms) {
+        if (ms < 0) ms = 0;
+        long s = ms / 1000;
+        if (s < 5) return "刚刚";
+        if (s < 60) return s + " 秒前";
+        long m = s / 60;
+        if (m < 60) return m + " 分钟前";
+        return (m / 60) + " 小时前";
+    }
+
+    private boolean isDigits(String s) {
+        if (s == null || s.length() == 0) return false;
+        for (int i = 0; i < s.length(); i++) {
+            if (!Character.isDigit(s.charAt(i))) return false;
+        }
+        return true;
+    }
+
+    private void ensureIds() {
+        if (idsLoading || IdsLookup.isLoaded()) return;
+        idsLoading = true;
+        new Thread(new Runnable() {
+            public void run() {
+                File f = new File(getFilesDir(), IdsLookup.FILE);
+                if (!f.exists() || f.length() < 1024) unpackIdsAsset(f);
+                IdsLookup.load(getFilesDir());
+                runOnUiThread(new Runnable() {
+                    public void run() {
+                        idsLoading = false;
+                        renderRecent();
+                    }
+                });
+            }
+        }).start();
+    }
+
+    /** 首次运行把内置的呼号详情解压到 files，省得小白还要先下载 17MB */
+    private void unpackIdsAsset(File dst) {
+        java.io.InputStream is = null;
+        java.io.OutputStream os = null;
+        try {
+            is = new java.util.zip.GZIPInputStream(
+                    new java.io.BufferedInputStream(getAssets().open("ids-detail.dat.gz"), 1 << 16), 1 << 16);
+            File tmp = new File(dst.getParentFile(), dst.getName() + ".tmp");
+            os = new java.io.BufferedOutputStream(new java.io.FileOutputStream(tmp), 1 << 16);
+            byte[] buf = new byte[1 << 16];
+            int n;
+            while ((n = is.read(buf)) > 0) os.write(buf, 0, n);
+            os.close();
+            os = null;
+            if (dst.exists()) dst.delete();
+            tmp.renameTo(dst);
+        } catch (Throwable ignored) {
+        } finally {
+            try { if (is != null) is.close(); } catch (Throwable ignored) { }
+            try { if (os != null) os.close(); } catch (Throwable ignored) { }
+        }
     }
 
     // ---------- 权限 ----------
@@ -1131,6 +1369,11 @@ public class MainActivity extends Activity implements HostCore.Sink {
                                     appendLog("呼号库已更新：" + n + " 条" + (HostCore.isRunning() ? "（重启主机生效）" : ""));
                                     setStatus("呼号库已更新：" + n + " 条", "#4FC3F7");
                                 }
+                            });
+                            final File dir = getFilesDir();
+                            IdsLookup.reload(dir);
+                            runOnUiThread(new Runnable() {
+                                public void run() { renderRecent(); }
                             });
                         } catch (final Throwable t) {
                             runOnUiThread(new Runnable() {
@@ -1818,6 +2061,8 @@ public class MainActivity extends Activity implements HostCore.Sink {
 
     private void appendLog(String line) {
         trackActivity(line);
+        trackCall(line);
+        if (line.indexOf("voice header") >= 0) ensureIds();
         String t = tvLog.getText().toString();
         t = line + "\n" + t;
         if (t.length() > 30000) t = t.substring(0, 30000);

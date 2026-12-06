@@ -94,6 +94,13 @@ namespace MmDvmPanel
         // dashboard
         DataGridView _grid;
         RichTextBox _log;
+        // 最近通联卡片（原日志位置）
+        Label _rcCall, _rcId, _rcWhere, _rcPos, _rcMeta;
+        RichTextBox _logWin;
+        DateTime _rcAt = DateTime.MinValue;
+        string _rcGps = "";
+        static Dictionary<string, string[]> _idsDetail;
+        static bool _idsTried;
         Panel _headBar, _navBar;
         string _tailPath;
         long _tailPos = -1;
@@ -103,7 +110,7 @@ namespace MmDvmPanel
         Label _lblUpd;
         string _pkgUrl = "";
         string _manVer = "";
-        const string AppVersion = "1.17";
+        const string AppVersion = "1.18";
         // 内置在 exe 里的主机程序与默认配置：首次运行自动释放，做到“下一个 exe 就能跑”
         const string ResHost = "MMDVMHost.exe";
         const string ResIni = "MMDVM.ini";
@@ -151,6 +158,8 @@ namespace MmDvmPanel
             _iniPath = Path.Combine(_baseDir, "MMDVM.ini");
             if (!File.Exists(_iniPath)) ExtractRes(ResIni, _iniPath);   // 首次运行放出内置配置模板
             _ini = new IniFile(_iniPath);
+            // 呼号详情（城市/地区）后台载入，不阻塞界面
+            new System.Threading.Thread(() => { try { LoadIdsDetail(); } catch { } }) { IsBackground = true }.Start();
             // TLS 1.2：GitHub、BM 接口都要求，.NET 4.8 默认不一定打开
             try { ServicePointManager.SecurityProtocol |= (SecurityProtocolType)3072; } catch { }
 
@@ -482,7 +491,7 @@ namespace MmDvmPanel
 
             var right = new Panel { Dock = DockStyle.Fill, BackColor = Theme.Bg, Padding = new Padding(14, 0, 0, 0) };
 
-            var gridCard = new Card { Dock = DockStyle.Top, Height = 372 };
+            var gridCard = new Card { Dock = DockStyle.Top, Height = 300 };
             var gridTitle = new Label
             {
                 Text = "通联记录",
@@ -539,7 +548,7 @@ namespace MmDvmPanel
             var logCard = new Card { Dock = DockStyle.Fill };
             var logTitle = new Label
             {
-                Text = "运行日志",
+                Text = "最近通联",
                 Font = Theme.Ui(9.5F, FontStyle.Bold),
                 ForeColor = Theme.Text,
                 AutoSize = true,
@@ -561,12 +570,13 @@ namespace MmDvmPanel
                 Checked = true,
                 ForeColor = Theme.Muted,
                 AutoSize = true,
+                Visible = false,
                 Margin = new Padding(8, 4, 0, 0)
             };
-            var btnClear = Ui.Button("清空", Theme.CardAlt, Theme.Muted, 58, 26);
-            btnClear.Margin = new Padding(8, 0, 0, 0);
-            btnClear.Click += (s, e) => _log.Clear();
-            tools.Controls.Add(btnClear);
+            var btnLogWin = Ui.Button("日志", Theme.CardAlt, Theme.Muted, 64, 26);
+            btnLogWin.Margin = new Padding(8, 0, 0, 0);
+            btnLogWin.Click += (s, e) => ShowLogWindow();
+            tools.Controls.Add(btnLogWin);
             tools.Controls.Add(_chkScroll);
 
             _log = new RichTextBox
@@ -588,7 +598,52 @@ namespace MmDvmPanel
             logHead.Controls.Add(logTitle);
             logHead.Controls.Add(tools);
             logCard.Padding = new Padding(12, 6, 12, 12);
-            logCard.Controls.Add(_log);
+
+            _rcCall = new Label
+            {
+                Text = "—",
+                Font = Theme.Ui(28F, FontStyle.Bold),
+                ForeColor = Theme.Text,
+                AutoSize = true,
+                Location = new Point(20, 42)
+            };
+            _rcId = new Label
+            {
+                Text = "DMR ID —",
+                Font = Theme.Ui(11F),
+                ForeColor = Color.FromArgb(79, 195, 247),
+                AutoSize = true,
+                Location = new Point(22, 94)
+            };
+            _rcWhere = new Label
+            {
+                Text = "城市 —",
+                Font = Theme.Ui(11.5F),
+                ForeColor = Color.FromArgb(176, 190, 197),
+                AutoSize = true,
+                Location = new Point(22, 120)
+            };
+            _rcPos = new Label
+            {
+                Text = "位置 —",
+                Font = Theme.Ui(10.5F),
+                ForeColor = Color.FromArgb(143, 163, 176),
+                AutoSize = true,
+                Location = new Point(22, 146)
+            };
+            _rcMeta = new Label
+            {
+                Text = "等待接收…",
+                Font = Theme.Ui(9.5F),
+                ForeColor = Theme.Muted,
+                AutoSize = true,
+                Location = new Point(22, 174)
+            };
+            logCard.Controls.Add(_rcCall);
+            logCard.Controls.Add(_rcId);
+            logCard.Controls.Add(_rcWhere);
+            logCard.Controls.Add(_rcPos);
+            logCard.Controls.Add(_rcMeta);
             logCard.Controls.Add(logHead);
 
             right.Controls.Add(logCard);
@@ -1768,6 +1823,7 @@ namespace MmDvmPanel
             var th = new Thread(delegate ()
             {
                 string tmp = IdsFile + ".tmp";
+                string tmpDetail = Path.Combine(_baseDir, "ids-detail.dat.tmp");
                 int count = 0;
                 try
                 {
@@ -1778,6 +1834,7 @@ namespace MmDvmPanel
                     using (var resp = req.GetResponse())
                     using (var sr = new StreamReader(resp.GetResponseStream(), Encoding.UTF8))
                     using (var sw = new StreamWriter(tmp, false, new UTF8Encoding(false)))
+                    using (var swd = new StreamWriter(tmpDetail, false, new UTF8Encoding(false)))
                     {
                         sw.Write("RADIO_ID,CALLSIGN,FIRST_NAME\r\n");
                         string line;
@@ -1785,7 +1842,7 @@ namespace MmDvmPanel
                         while ((line = sr.ReadLine()) != null)
                         {
                             if (first) { first = false; if (line.StartsWith("RADIO_ID")) continue; }
-                            string[] p = line.Split(',');
+                            string[] p = SplitCsv(line);
                             if (p.Length < 2 || p[0].Length == 0 || p[1].Length == 0) continue;
                             sw.Write(p[0]);
                             sw.Write(',');
@@ -1793,12 +1850,29 @@ namespace MmDvmPanel
                             sw.Write(',');
                             sw.Write(p.Length > 2 ? p[2] : "");
                             sw.Write("\r\n");
+
+                            // 城市/地区索引，供「最近通联」卡片显示
+                            string city = p.Length > 4 ? p[4] : "";
+                            string state = p.Length > 5 ? p[5] : "";
+                            string ctry = p.Length > 6 ? p[6] : "";
+                            swd.Write(p[0]); swd.Write('|');
+                            swd.Write(p[1]); swd.Write('|');
+                            swd.Write(p.Length > 2 ? p[2].Replace('|', '/') : ""); swd.Write('|');
+                            swd.Write(city.Replace('|', '/')); swd.Write('|');
+                            swd.Write(state.Replace('|', '/')); swd.Write('|');
+                            swd.Write(ctry.Replace('|', '/'));
+                            swd.Write("\r\n");
                             count++;
                         }
                     }
 
                     if (File.Exists(IdsFile)) File.Delete(IdsFile);
                     File.Move(tmp, IdsFile);
+                    string detailPath = Path.Combine(_baseDir, "ids-detail.dat");
+                    if (File.Exists(detailPath)) File.Delete(detailPath);
+                    File.Move(tmpDetail, detailPath);
+                    _idsDetail = null;
+                    _idsTried = false;
 
                     Post(delegate
                     {
@@ -2245,6 +2319,7 @@ namespace MmDvmPanel
                 string call = m.Groups[2].Value;
                 string target = m.Groups[3].Value.Trim();
                 AddCall(call, target, src);
+                UpdateRecent(call, target, src);
                 if (fromNet) SetActivity(false, true);   // 网络语音 → 热点发射到射频
                 else SetActivity(true, true);            // 射频语音 → 热点接收
                 return;
@@ -2274,6 +2349,15 @@ namespace MmDvmPanel
                 // 更新最新一条的呼号别名
                 if (_grid.Rows.Count > 0)
                     _grid.Rows[0].Cells["call"].Value = m.Groups[3].Value.Trim();
+                SetRecentName(m.Groups[3].Value.Trim());
+                return;
+            }
+
+            if (text.Contains("GPS position ["))
+            {
+                int a = text.IndexOf("GPS position [") + "GPS position [".Length;
+                int b = text.IndexOf(']', a);
+                if (b > a) SetRecentGps(text.Substring(a, b - a).Trim());
             }
         }
 
@@ -2323,7 +2407,182 @@ namespace MmDvmPanel
             _log.SelectionLength = 0;
             _log.SelectionColor = c;
             _log.AppendText(line + "\n");
-            if (_chkScroll.Checked) _log.ScrollToCaret();
+            if (_logWin != null && !_logWin.IsDisposed)
+            {
+                _logWin.SelectionStart = _logWin.TextLength;
+                _logWin.SelectionLength = 0;
+                _logWin.SelectionColor = c;
+                _logWin.AppendText(line + "\n");
+                _logWin.ScrollToCaret();
+            }
+        }
+
+        // ---------- 日志二级窗口 ----------
+
+        void ShowLogWindow()
+        {
+            var f = new Form
+            {
+                Text = "运行日志 - MMDVM 控制台 v" + AppVersion,
+                Size = new Size(920, 600),
+                StartPosition = FormStartPosition.CenterParent,
+                BackColor = Theme.Bg,
+                ShowIcon = false,
+                MinimizeBox = false
+            };
+            var box = new RichTextBox
+            {
+                Dock = DockStyle.Fill,
+                BackColor = Color.FromArgb(10, 13, 17),
+                ForeColor = Theme.Text,
+                BorderStyle = BorderStyle.None,
+                Font = Theme.Mono(9F),
+                ReadOnly = true,
+                DetectUrls = false,
+                ScrollBars = RichTextBoxScrollBars.Vertical
+            };
+            box.Rtf = _log.Rtf;
+            box.SelectionStart = box.TextLength;
+            box.ScrollToCaret();
+
+            var bar = new FlowLayoutPanel
+            {
+                Dock = DockStyle.Top,
+                Height = 42,
+                FlowDirection = FlowDirection.LeftToRight,
+                WrapContents = false,
+                BackColor = Theme.Bg,
+                Padding = new Padding(10, 8, 0, 0)
+            };
+            var btnCopy = Ui.Button("复制全部", Theme.CardAlt, Theme.Muted, 92, 26);
+            btnCopy.Margin = new Padding(0, 0, 8, 0);
+            btnCopy.Click += (s, e) =>
+            {
+                if (box.TextLength > 0)
+                {
+                    try { Clipboard.SetText(box.Text); } catch { }
+                }
+            };
+            var btnClear = Ui.Button("清空", Theme.CardAlt, Theme.Muted, 72, 26);
+            btnClear.Click += (s, e) => { _log.Clear(); box.Clear(); };
+            bar.Controls.Add(btnCopy);
+            bar.Controls.Add(btnClear);
+
+            f.Controls.Add(box);
+            f.Controls.Add(bar);
+            _logWin = box;
+            f.FormClosed += (s, e) => _logWin = null;
+            f.Show(this);
+        }
+
+        // ---------- 最近通联卡片 ----------
+
+        void LoadIdsDetail()
+        {
+            if (_idsTried) return;
+            _idsTried = true;
+            try
+            {
+                string path = Path.Combine(_baseDir, "ids-detail.dat");
+                if (!File.Exists(path)) path = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "ids-detail.dat");
+                if (!File.Exists(path)) return;
+                var map = new Dictionary<string, string[]>(400000, StringComparer.OrdinalIgnoreCase);
+                foreach (string line in File.ReadLines(path, Encoding.UTF8))
+                {
+                    if (line.Length < 3) continue;
+                    string[] f = line.Split('|');
+                    if (f.Length < 2 || f[0].Length == 0) continue;
+                    map[f[0]] = f;
+                    if (f[1].Length > 0) map[f[1]] = f;
+                }
+                _idsDetail = map;
+            }
+            catch { }
+        }
+
+        void UpdateRecent(string call, string target, string src)
+        {
+            if (_rcCall == null) return;
+            LoadIdsDetail();
+            _rcGps = "";
+            _rcAt = DateTime.Now;
+            string[] f = null;
+            if (!string.IsNullOrEmpty(call) && _idsDetail != null) _idsDetail.TryGetValue(call, out f);
+
+            string display = call;
+            string id = "";
+            string name = "";
+            string where = "";
+            if (f != null)
+            {
+                id = f[0];
+                if (f.Length > 1 && f[1].Length > 0) display = f[1];
+                if (f.Length > 2) name = f[2];
+                var parts = new List<string>();
+                for (int i = 3; i <= 5 && i < f.Length; i++) if (f[i].Length > 0) parts.Add(f[i]);
+                where = string.Join(", ", parts.ToArray());
+            }
+            else if (IsDigits(call)) id = call;
+
+            _rcCall.Text = string.IsNullOrEmpty(display) ? "—" : display;
+            _rcCall.ForeColor = Theme.Text;
+            _rcId.Text = id.Length > 0 ? "DMR ID " + id : "DMR ID —";
+            if (where.Length > 0) _rcWhere.Text = where;
+            else if (_idsDetail == null) _rcWhere.Text = "城市 —";
+            else _rcWhere.Text = "城市 —（库里没有这条）";
+            _rcPos.Text = "位置 —" + (name.Length > 0 ? "   ·   " + name : "");
+
+            var meta = new List<string>();
+            if (!string.IsNullOrEmpty(target)) meta.Add("目标 " + target);
+            if (!string.IsNullOrEmpty(src)) meta.Add(src);
+            meta.Add(DateTime.Now.ToString("HH:mm:ss"));
+            _rcMeta.Text = string.Join("   ·   ", meta.ToArray());
+        }
+
+        void SetRecentGps(string gps)
+        {
+            _rcGps = gps;
+            if (_rcPos != null)
+            {
+                string tail = _rcPos.Text;
+                int k = tail.IndexOf("   ·   ");
+                string name = k > 0 ? tail.Substring(k) : "";
+                _rcPos.Text = "位置 " + gps + name;
+            }
+        }
+
+        void SetRecentName(string name)
+        {
+            if (_rcPos == null || string.IsNullOrEmpty(name)) return;
+            string pos = _rcGps.Length > 0 ? ("位置 " + _rcGps) : "位置 —";
+            _rcPos.Text = pos + "   ·   " + name;
+        }
+
+        static bool IsDigits(string s)
+        {
+            if (string.IsNullOrEmpty(s)) return false;
+            foreach (char c in s) if (c < '0' || c > '9') return false;
+            return true;
+        }
+
+        static string[] SplitCsv(string line)
+        {
+            var list = new List<string>();
+            var sb = new StringBuilder();
+            bool inQuote = false;
+            for (int i = 0; i < line.Length; i++)
+            {
+                char ch = line[i];
+                if (ch == '"')
+                {
+                    if (inQuote && i + 1 < line.Length && line[i + 1] == '"') { sb.Append('"'); i++; }
+                    else inQuote = !inQuote;
+                }
+                else if (ch == ',' && !inQuote) { list.Add(sb.ToString()); sb.Length = 0; }
+                else sb.Append(ch);
+            }
+            list.Add(sb.ToString());
+            return list.ToArray();
         }
 
         void Tick()

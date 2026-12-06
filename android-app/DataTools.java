@@ -63,8 +63,10 @@ public final class DataTools {
         if (code != 200) throw new Exception("HTTP " + code);
 
         File tmp = new File(dir, "DMRIds.dat.tmp");
+        File tmpDetail = new File(dir, IdsLookup.FILE + ".tmp");
         BufferedReader r = new BufferedReader(new InputStreamReader(c.getInputStream(), "UTF-8"), 1 << 16);
         BufferedWriter w = new BufferedWriter(new OutputStreamWriter(new FileOutputStream(tmp), "UTF-8"), 1 << 16);
+        BufferedWriter wd = new BufferedWriter(new OutputStreamWriter(new FileOutputStream(tmpDetail), "UTF-8"), 1 << 16);
         int count = 0;
         try {
             String line;
@@ -82,23 +84,40 @@ public final class DataTools {
                 w.write(',');
                 w.write(q.length > 2 ? q[2] : "");
                 w.write('\n');
+
+                // 详情表给界面用：id|call|first|city|state|country
+                wd.write(q[0]);
+                wd.write('|');
+                wd.write(q[1]);
+                for (int k = 2; k <= 6; k++) {
+                    wd.write('|');
+                    if (k < q.length) wd.write(q[k].replace('|', '/'));
+                }
+                wd.write('\n');
+
                 count++;
                 if (p != null && count % 20000 == 0) p.onStatus("已写入 " + count + " 条…");
             }
         } finally {
             try { w.close(); } catch (Throwable ignored) { }
+            try { wd.close(); } catch (Throwable ignored) { }
             try { r.close(); } catch (Throwable ignored) { }
             c.disconnect();
         }
 
         if (count <= 0) {
             tmp.delete();
+            tmpDetail.delete();
             throw new Exception("没有解析到有效数据");
         }
 
         File dst = new File(dir, "DMRIds.dat");
         if (dst.exists() && !dst.delete()) throw new Exception("旧 DMRIds.dat 删不掉");
         if (!tmp.renameTo(dst)) throw new Exception("重命名 DMRIds.dat 失败");
+
+        File dstDetail = new File(dir, IdsLookup.FILE);
+        if (dstDetail.exists()) dstDetail.delete();
+        tmpDetail.renameTo(dstDetail);
         return count;
     }
 
