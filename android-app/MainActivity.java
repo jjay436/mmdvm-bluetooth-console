@@ -11,9 +11,11 @@ import android.content.DialogInterface;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
 import android.hardware.usb.UsbDevice;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
 import android.text.InputType;
 import android.text.method.ScrollingMovementMethod;
 import android.util.TypedValue;
@@ -57,6 +59,20 @@ public class MainActivity extends Activity implements HostCore.Sink {
     private Spinner spDevice;
     private Button btnStart;
     private Button btnStop;
+
+    // 实时活动（接收 / 发射）
+    private TextView tvRx, tvTx;
+    private boolean rxOn = false, txOn = false;
+    private long rxAt = 0, txAt = 0;
+    private final Handler actHandler = new Handler();
+    private final Runnable actTick = new Runnable() {
+        public void run() {
+            if (rxOn && System.currentTimeMillis() - rxAt > 8000) setActivity(true, false);
+            if (txOn && System.currentTimeMillis() - txAt > 8000) setActivity(false, false);
+            redrawAct();
+            actHandler.postDelayed(this, 500);
+        }
+    };
 
     private final List<String> deviceKeys = new ArrayList<String>();
     private DarkAdapter deviceAdapter;
@@ -117,6 +133,9 @@ public class MainActivity extends Activity implements HostCore.Sink {
 
         requestBtPermission();
         refreshDevices();
+        redrawAct();
+        actHandler.removeCallbacks(actTick);
+        actHandler.post(actTick);
     }
 
     @Override
@@ -144,6 +163,7 @@ public class MainActivity extends Activity implements HostCore.Sink {
         }
         if (modePos > 0) spMode.setSelection(modePos);
         refreshDevices();
+        redrawAct();
         if (devKey != null) {
             int i = deviceKeys.indexOf(devKey);
             if (i >= 0) spDevice.setSelection(i);
@@ -274,6 +294,23 @@ public class MainActivity extends Activity implements HostCore.Sink {
         rowBtn.addView(btnCfg);
         col.addView(rowBtn);
 
+        // 实时活动：接收 / 发射 两个状态块（与 PC 面板仪表盘一致）
+        LinearLayout rowAct = new LinearLayout(this);
+        rowAct.setOrientation(LinearLayout.HORIZONTAL);
+        rowAct.setPadding(0, dp(8), 0, 0);
+
+        tvRx = makeActChip();
+        LinearLayout.LayoutParams lpRx = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        lpRx.rightMargin = dp(6);
+        tvRx.setLayoutParams(lpRx);
+        rowAct.addView(tvRx);
+
+        tvTx = makeActChip();
+        tvTx.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        rowAct.addView(tvTx);
+
+        col.addView(rowAct);
+
         // 服务器 / 呼号库（对齐 PC 面板「服务器与数据」页）
         LinearLayout rowData = new LinearLayout(this);
         rowData.setOrientation(LinearLayout.HORIZONTAL);
@@ -402,6 +439,66 @@ public class MainActivity extends Activity implements HostCore.Sink {
         b.setTextColor(Color.parseColor("#CFD8DC"));
         b.setBackgroundColor(Color.parseColor("#1E2630"));
         return b;
+    }
+
+    // ---------- 实时活动（接收 / 发射） ----------
+
+    private TextView makeActChip() {
+        TextView v = new TextView(this);
+        v.setText("接收  空闲");
+        v.setTextSize(12);
+        v.setTypeface(Typeface.DEFAULT_BOLD);
+        v.setGravity(Gravity.CENTER);
+        v.setPadding(dp(8), dp(7), dp(8), dp(7));
+        v.setTextColor(Color.parseColor("#78909C"));
+        GradientDrawable g = new GradientDrawable();
+        g.setCornerRadius(dp(7));
+        g.setColor(Color.parseColor("#1B2129"));
+        v.setBackground(g);
+        return v;
+    }
+
+    private void setActivity(boolean rx, boolean on) {
+        if (rx) {
+            rxOn = on;
+            if (on) rxAt = System.currentTimeMillis();
+        } else {
+            txOn = on;
+            if (on) txAt = System.currentTimeMillis();
+        }
+        redrawAct();
+    }
+
+    private void redrawAct() {
+        if (tvRx == null || tvTx == null) return;
+        long now = System.currentTimeMillis();
+        paintChip(tvRx, "接收", rxOn, rxOn ? (now - rxAt) / 1000.0 : 0, true);
+        paintChip(tvTx, "发射", txOn, txOn ? (now - txAt) / 1000.0 : 0, false);
+    }
+
+    private void paintChip(TextView v, String name, boolean on, double sec, boolean rx) {
+        String accent = rx ? "#66BB6A" : "#EF5350";
+        GradientDrawable g = new GradientDrawable();
+        g.setCornerRadius(dp(7));
+        if (on) {
+            g.setColor(Color.parseColor(rx ? "#14321F" : "#3A1414"));
+            g.setStroke(dp(1), Color.parseColor(accent));
+        } else {
+            g.setColor(Color.parseColor("#1B2129"));
+        }
+        v.setBackground(g);
+        v.setTextColor(Color.parseColor(on ? accent : "#78909C"));
+        v.setText(on ? (name + String.format("  %.1f 秒", sec)) : (name + "  空闲"));
+    }
+
+    /** 从主机日志判断收发：射频语音=接收，网络语音下发=发射 */
+    private void trackActivity(String line) {
+        if (line.indexOf("received RF voice header") >= 0) { setActivity(true, true); return; }
+        if (line.indexOf("received network voice header") >= 0
+                || line.indexOf("received network late entry") >= 0) { setActivity(false, true); return; }
+        if (line.indexOf("network end of voice transmission") >= 0
+                || line.indexOf("network watchdog has expired") >= 0) { setActivity(false, false); return; }
+        if (line.indexOf("end of voice transmission") >= 0 && line.indexOf("RF") >= 0) { setActivity(true, false); }
     }
 
     // ---------- 权限 ----------
@@ -1720,6 +1817,7 @@ public class MainActivity extends Activity implements HostCore.Sink {
     }
 
     private void appendLog(String line) {
+        trackActivity(line);
         String t = tvLog.getText().toString();
         t = line + "\n" + t;
         if (t.length() > 30000) t = t.substring(0, 30000);
@@ -1752,6 +1850,7 @@ public class MainActivity extends Activity implements HostCore.Sink {
 
     @Override
     protected void onDestroy() {
+        actHandler.removeCallbacks(actTick);
         HostCore.removeSink(this);
         super.onDestroy();
     }

@@ -86,6 +86,10 @@ namespace MmDvmPanel
         // status cards
         Label _vState, _vDevice, _vPort, _vMaster, _vMode, _vFreq, _vLast;
         Panel _dotRx, _dotTx;
+        Panel _rxBar, _txBar;
+        Label _lblRxName, _txName, _lblRxTime, _lblTxTime;
+        DateTime _rxAt = DateTime.MinValue, _txAt = DateTime.MinValue;
+        bool _rxOn, _txOn;
 
         // dashboard
         DataGridView _grid;
@@ -99,7 +103,7 @@ namespace MmDvmPanel
         Label _lblUpd;
         string _pkgUrl = "";
         string _manVer = "";
-        const string AppVersion = "1.16";
+        const string AppVersion = "1.17";
         // 内置在 exe 里的主机程序与默认配置：首次运行自动释放，做到“下一个 exe 就能跑”
         const string ResHost = "MMDVMHost.exe";
         const string ResIni = "MMDVM.ini";
@@ -420,22 +424,51 @@ namespace MmDvmPanel
 
             var c3 = new Card { Dock = DockStyle.Fill };
             AddCardTitle(c3, "实时活动");
-            _dotRx = new Panel { Size = new Size(16, 16), Location = new Point(20, 44) };
-            _dotTx = new Panel { Size = new Size(16, 16), Location = new Point(20, 72) };
+
+            _rxBar = new Panel { Size = new Size(288, 44), Location = new Point(16, 38), BackColor = Theme.CardAlt };
+            _txBar = new Panel { Size = new Size(288, 44), Location = new Point(16, 90), BackColor = Theme.CardAlt };
+            _dotRx = new Panel { Size = new Size(18, 18), Location = new Point(12, 13) };
+            _dotTx = new Panel { Size = new Size(18, 18), Location = new Point(12, 13) };
             _dotRx.Paint += DotPaint;
             _dotTx.Paint += DotPaint;
-            c3.Controls.Add(_dotRx);
-            c3.Controls.Add(_dotTx);
-            c3.Controls.Add(new Label { Text = "接收", ForeColor = Theme.Text, AutoSize = true, Font = Theme.Ui(11F, FontStyle.Bold), Location = new Point(44, 40) });
-            c3.Controls.Add(new Label { Text = "发射", ForeColor = Theme.Text, AutoSize = true, Font = Theme.Ui(11F, FontStyle.Bold), Location = new Point(44, 68) });
+            _lblRxName = new Label { Text = "接收", ForeColor = Theme.Muted, AutoSize = true, Font = Theme.Ui(12F, FontStyle.Bold), Location = new Point(40, 11) };
+            _txName = new Label { Text = "发射", ForeColor = Theme.Muted, AutoSize = true, Font = Theme.Ui(12F, FontStyle.Bold), Location = new Point(40, 11) };
+            _lblRxTime = new Label
+            {
+                Text = "空闲",
+                ForeColor = Theme.Muted,
+                Font = Theme.Ui(10F, FontStyle.Bold),
+                AutoSize = false,
+                TextAlign = ContentAlignment.MiddleRight,
+                Size = new Size(130, 22),
+                Location = new Point(146, 11)
+            };
+            _lblTxTime = new Label
+            {
+                Text = "空闲",
+                ForeColor = Theme.Muted,
+                Font = Theme.Ui(10F, FontStyle.Bold),
+                AutoSize = false,
+                TextAlign = ContentAlignment.MiddleRight,
+                Size = new Size(130, 22),
+                Location = new Point(146, 11)
+            };
+            _rxBar.Controls.Add(_dotRx);
+            _rxBar.Controls.Add(_lblRxName);
+            _rxBar.Controls.Add(_lblRxTime);
+            _txBar.Controls.Add(_dotTx);
+            _txBar.Controls.Add(_txName);
+            _txBar.Controls.Add(_lblTxTime);
+            c3.Controls.Add(_rxBar);
+            c3.Controls.Add(_txBar);
             c3.Controls.Add(new Label
             {
-                Text = "提示：界面通过读取程序输出实时刷新，\r\n关闭面板不影响设备运行。",
+                Text = "接收：热点收到手台的射频语音\r\n发射：网络语音下发到热点，正在发到射频",
                 ForeColor = Theme.Muted,
                 Font = Theme.Ui(8F),
                 AutoSize = false,
-                Size = new Size(280, 40),
-                Location = new Point(18, 104)
+                Size = new Size(288, 38),
+                Location = new Point(16, 144)
             });
 
             left.Controls.Add(c3);
@@ -2120,6 +2153,7 @@ namespace MmDvmPanel
                     _btnStartStop.BackColor = Theme.Green;
                     _dotRx.Tag = false; _dotRx.Invalidate();
                     _dotTx.Tag = false; _dotTx.Invalidate();
+                    SetActivity(true, false); SetActivity(false, false);
                     Info("程序已退出");
                 });
                 _proc.Start();
@@ -2152,6 +2186,8 @@ namespace MmDvmPanel
             SetState("已停止", Theme.Muted);
             _btnStartStop.Text = "启动";
             _btnStartStop.BackColor = Theme.Green;
+            SetActivity(true, false);
+            SetActivity(false, false);
         }
 
         void Post(Action a)
@@ -2204,11 +2240,31 @@ namespace MmDvmPanel
             m = ReVoice.Match(text);
             if (m.Success)
             {
-                string src = m.Groups[1].Value == "network" ? "网络" : "射频";
+                bool fromNet = m.Groups[1].Value == "network";
+                string src = fromNet ? "网络" : "射频";
                 string call = m.Groups[2].Value;
                 string target = m.Groups[3].Value.Trim();
                 AddCall(call, target, src);
-                _dotRx.Tag = true; _dotRx.Invalidate();
+                if (fromNet) SetActivity(false, true);   // 网络语音 → 热点发射到射频
+                else SetActivity(true, true);            // 射频语音 → 热点接收
+                return;
+            }
+
+            if (text.Contains("received network late entry"))
+            {
+                SetActivity(false, true);
+                return;
+            }
+
+            if (text.Contains("network end of voice transmission") || text.Contains("network watchdog has expired"))
+            {
+                SetActivity(false, false);
+                return;
+            }
+
+            if (text.Contains("end of voice transmission") && text.Contains("RF"))
+            {
+                SetActivity(true, false);
                 return;
             }
 
@@ -2228,6 +2284,29 @@ namespace MmDvmPanel
             if (_grid.Rows.Count >= 200) _grid.Rows.RemoveAt(_grid.Rows.Count - 1);
             _grid.Rows.Insert(0, DateTime.Now.ToString("HH:mm:ss"), call, target, src);
             _vLast.Text = call;
+        }
+
+        // 接收 / 发射 状态灯：常驻显示，通话期间亮起并计时，结束或超时自动回到空闲
+        void SetActivity(bool rx, bool on)
+        {
+            Panel bar = rx ? _rxBar : _txBar;
+            Label name = rx ? _lblRxName : _txName;
+            Label time = rx ? _lblRxTime : _lblTxTime;
+            Panel dot = rx ? _dotRx : _dotTx;
+            Color accent = rx ? Theme.Green : Theme.Red;
+            Color bgOn = rx ? Color.FromArgb(20, 58, 38) : Color.FromArgb(66, 26, 26);
+
+            if (rx) { _rxOn = on; if (on) _rxAt = DateTime.Now; }
+            else { _txOn = on; if (on) _txAt = DateTime.Now; }
+
+            if (bar != null) bar.BackColor = on ? bgOn : Theme.CardAlt;
+            if (name != null) name.ForeColor = on ? accent : Theme.Muted;
+            if (time != null)
+            {
+                time.ForeColor = on ? accent : Theme.Muted;
+                if (!on) time.Text = "空闲";
+            }
+            if (dot != null) { dot.Tag = on; dot.Invalidate(); }
         }
 
         void AppendLog(string line)
@@ -2254,10 +2333,18 @@ namespace MmDvmPanel
             {
                 int sec = (int)(DateTime.Now - _lastCall).TotalSeconds;
                 _vLast.Text = sec < 3 ? "刚刚" : (sec < 60 ? sec + " 秒前" : (sec / 60) + " 分钟前");
-                if (sec % 2 == 0)
-                {
-                    if (_dotRx.Tag != null && (bool)_dotRx.Tag) { _dotRx.Tag = false; _dotRx.Invalidate(); }
-                }
+            }
+            if (_rxOn)
+            {
+                double s = (DateTime.Now - _rxAt).TotalSeconds;
+                if (s > 8) SetActivity(true, false);
+                else if (_lblRxTime != null) _lblRxTime.Text = s.ToString("0.0") + " 秒";
+            }
+            if (_txOn)
+            {
+                double s = (DateTime.Now - _txAt).TotalSeconds;
+                if (s > 8) SetActivity(false, false);
+                else if (_lblTxTime != null) _lblTxTime.Text = s.ToString("0.0") + " 秒";
             }
             if (_proc != null && !_proc.HasExited && _lblStateChip.Text.StartsWith("启动中") && _proc.StartTime.AddSeconds(8) < DateTime.Now)
                 SetState("运行中", Theme.Green);
