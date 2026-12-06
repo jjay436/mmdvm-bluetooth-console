@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.ComponentModel;
 using System.Diagnostics;
@@ -107,7 +107,9 @@ namespace MmDvmPanel
         const int BmPort = 62031;
 
         // config
-        TextBox _txtCall, _txtId, _txtPort, _txtTx, _txtRx, _txtAddr, _txtNetPort, _txtPass;
+        TextBox _txtCall, _txtId, _txtPort, _txtTx, _txtRx, _txtNetPort, _txtPass;
+        ComboBox _cboAddr;
+        readonly List<SrvEntry> _addrList = new List<SrvEntry>();
         CheckBox _chkRemote;
 
         IniFile _ini;
@@ -490,7 +492,7 @@ namespace MmDvmPanel
             _txtPort = AddField(card, ref y, "串口 Port", 180);
             _txtTx = AddField(card, ref y, "发射频率 MHz", 120);
             _txtRx = AddField(card, ref y, "接收频率 MHz", 120);
-            _txtAddr = AddField(card, ref y, "DMR 主服务器", 220);
+            _cboAddr = AddComboField(card, ref y, "DMR 主服务器（下拉选）", 300);
             _txtNetPort = AddField(card, ref y, "主服务器端口", 120);
             _txtPass = AddField(card, ref y, "主服务器密码", 160);
 
@@ -900,7 +902,7 @@ namespace MmDvmPanel
                 return;
             }
             var s = (SrvEntry)_gridSrv.CurrentRow.Tag;
-            _txtAddr.Text = s.Host;
+            SetAddrText(s.Host);
             _txtNetPort.Text = s.Port.ToString();
             _vMaster.Text = s.Host;
             Info(string.Format("已填入 {0} {1}:{2}，到「配置」点保存后生效", s.Name, s.Host, s.Port));
@@ -1220,6 +1222,84 @@ namespace MmDvmPanel
             return tb;
         }
 
+        ComboBox AddComboField(Control card, ref int y, string label, int w)
+        {
+            card.Controls.Add(new Label
+            {
+                Text = label,
+                ForeColor = Theme.Muted,
+                AutoSize = false,
+                Size = new Size(164, 22),
+                TextAlign = ContentAlignment.MiddleRight,
+                Location = new Point(12, y + 4)
+            });
+            var cb = new ComboBox
+            {
+                DropDownStyle = ComboBoxStyle.DropDown,
+                FlatStyle = FlatStyle.Flat,
+                BackColor = Theme.CardAlt,
+                ForeColor = Theme.Text,
+                Font = Theme.Ui(9.5F),
+                Width = w,
+                Location = new Point(180, y),
+                DrawMode = DrawMode.OwnerDrawFixed,
+                ItemHeight = 20,
+                MaxDropDownItems = 14
+            };
+            cb.DrawItem += (s, e) =>
+            {
+                if (e.Index < 0) return;
+                bool sel = (e.State & DrawItemState.Selected) == DrawItemState.Selected;
+                using (var b = new SolidBrush(sel ? Color.FromArgb(35, 45, 58) : Theme.CardAlt))
+                    e.Graphics.FillRectangle(b, e.Bounds);
+                TextRenderer.DrawText(e.Graphics, cb.Items[e.Index].ToString(),
+                    cb.Font, e.Bounds, Theme.Text, TextFormatFlags.Left | TextFormatFlags.VerticalCenter);
+            };
+            cb.SelectedIndexChanged += (s, e) =>
+            {
+                if (cb.SelectedIndex < 0 || cb.SelectedIndex >= _addrList.Count) return;
+                var srv = _addrList[cb.SelectedIndex];
+                if (_txtNetPort != null) _txtNetPort.Text = srv.Port.ToString();
+            };
+            card.Controls.Add(cb);
+            y += 38;
+            return cb;
+        }
+
+        // 下拉里显示「4602 · 中国 · host」，写进 ini 的是 host
+        void FillAddrCombo(string cur)
+        {
+            _addrList.Clear();
+            _cboAddr.Items.Clear();
+            foreach (var s in _servers)
+            {
+                _addrList.Add(s);
+                _cboAddr.Items.Add(string.Format("{0} · {1} · {2}", s.Id, s.Region, s.Host));
+            }
+            int hit = _addrList.FindIndex(x => x.Host.Equals(cur, StringComparison.OrdinalIgnoreCase));
+            if (hit >= 0) _cboAddr.SelectedIndex = hit;
+            else _cboAddr.Text = cur;
+        }
+
+        string AddrFromCombo()
+        {
+            string txt = _cboAddr.Text.Trim();
+            int idx = _cboAddr.SelectedIndex;
+            if (idx >= 0 && idx < _addrList.Count
+                && _cboAddr.Items[idx].ToString() == txt)
+                return _addrList[idx].Host;
+            return txt;
+        }
+
+        // 外部（服务器页双击/填入）设置地址
+        void SetAddrText(string host)
+        {
+            if (string.IsNullOrEmpty(host)) return;
+            int hit = _addrList.FindIndex(x => x.Host.Equals(host, StringComparison.OrdinalIgnoreCase));
+            if (hit >= 0) _cboAddr.SelectedIndex = hit;
+            else _cboAddr.Text = host;
+        }
+
         void DotPaint(object sender, PaintEventArgs e)
         {
             var p = (Panel)sender;
@@ -1238,7 +1318,7 @@ namespace MmDvmPanel
             _txtPort.Text = NormalizePort(_ini.Get("Modem", "Port"));
             _txtTx.Text = HzToMhz(_ini.Get("Info", "TXFrequency"));
             _txtRx.Text = HzToMhz(_ini.Get("Info", "RXFrequency"));
-            _txtAddr.Text = _ini.Get("DMR Network", "Address");
+            FillAddrCombo(_ini.Get("DMR Network", "Address"));
             _txtNetPort.Text = _ini.Get("DMR Network", "Port");
             _txtPass.Text = _ini.Get("DMR Network", "Password");
             _chkRemote.Checked = _ini.Get("Remote Control", "Enable") == "1";
@@ -1301,16 +1381,18 @@ namespace MmDvmPanel
             _ini.Set("Modem", "Port", port);
             _ini.Set("Info", "TXFrequency", MhzToHz(_txtTx.Text.Trim()));
             _ini.Set("Info", "RXFrequency", MhzToHz(_txtRx.Text.Trim()));
-            _ini.Set("DMR Network", "Address", _txtAddr.Text.Trim());
+            string addr = AddrFromCombo();
+            if (string.IsNullOrWhiteSpace(addr)) { Warn("主服务器地址不能为空"); return false; }
+            _ini.Set("DMR Network", "Address", addr);
             _ini.Set("DMR Network", "Port", _txtNetPort.Text.Trim());
             _ini.Set("DMR Network", "Password", _txtPass.Text.Trim());
             _ini.Set("Remote Control", "Enable", _chkRemote.Checked ? "1" : "0");
             _ini.Save();
 
             _lblSub.Text = string.Format("{0} · {1} · TX {2} MHz · {3}",
-                call, id, _txtTx.Text.Trim(), _txtAddr.Text.Trim());
+                call, id, _txtTx.Text.Trim(), addr);
             _vPort.Text = port;
-            _vMaster.Text = _txtAddr.Text.Trim();
+            _vMaster.Text = addr;
             _vFreq.Text = string.Format("{0} / {1} MHz", _txtTx.Text.Trim(), _txtRx.Text.Trim());
             return true;
         }

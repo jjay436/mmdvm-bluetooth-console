@@ -868,8 +868,71 @@ public class MainActivity extends Activity implements HostCore.Sink {
         final EditText etCs = formField(box, "呼号 Callsign", iniGet(lines, "General", "Callsign"), "例如 BD7MSL", false);
         final EditText etId = formField(box, "DMR ID", iniGet(lines, "General", "Id"), "7 位数字，例如 4612980", false);
         final EditText etPw = formField(box, "主服务器密码", iniGet(lines, "DMR Network", "Password"), "Brandmeister 自助页里设的那个", true);
-        final EditText etAddr = formField(box, "主服务器", iniGet(lines, "DMR Network", "Address"), "4602.master.brandmeister.network", false);
-        final EditText etNetPort = formField(box, "服务器端口", iniGet(lines, "DMR Network", "Port"), "62031", false);
+
+        // 主服务器：下拉选（列表来自 servers.csv / 内置 28 台）
+        final java.util.List<BmServers.Entry> srv = BmServers.load(this);
+        final java.util.List<String> srvNames = new ArrayList<String>();
+        String curAddr = iniGet(lines, "DMR Network", "Address");
+        String curPort = iniGet(lines, "DMR Network", "Port");
+        int sel = -1;
+        for (int i = 0; i < srv.size(); i++) {
+            BmServers.Entry e = srv.get(i);
+            srvNames.add(e.id + " · " + e.region + " · " + e.host);
+            if (sel < 0 && e.host.equalsIgnoreCase(curAddr)) sel = i;
+        }
+        if (sel < 0) {
+            int p = 62031;
+            try { p = Integer.parseInt(curPort.trim()); } catch (Throwable ignored) { }
+            srv.add(0, new BmServers.Entry("当前", "配置里", curAddr.length() == 0 ? "4602.master.brandmeister.network" : curAddr, p));
+            srvNames.add(0, "当前 · " + (curAddr.length() == 0 ? "（未设置）" : curAddr));
+            sel = 0;
+        }
+
+        TextView lbSrv = new TextView(this);
+        lbSrv.setText("主服务器（下拉选）");
+        lbSrv.setTextSize(12);
+        lbSrv.setTextColor(Color.parseColor("#78909C"));
+        lbSrv.setPadding(0, dp(8), 0, dp(2));
+        box.addView(lbSrv);
+
+        final Spinner spSrv = new Spinner(this);
+        ArrayAdapter<String> srvAd = new ArrayAdapter<String>(this,
+                android.R.layout.simple_spinner_item, srvNames) {
+            @Override
+            public View getView(int position, View convertView, android.view.ViewGroup parent) {
+                TextView tv = (TextView) super.getView(position, convertView, parent);
+                tv.setTextColor(Color.parseColor("#CFD8DC"));
+                tv.setTextSize(13);
+                return tv;
+            }
+
+            @Override
+            public View getDropDownView(int position, View convertView, android.view.ViewGroup parent) {
+                TextView tv = (TextView) super.getDropDownView(position, convertView, parent);
+                tv.setTextColor(Color.parseColor("#CFD8DC"));
+                tv.setTextSize(13);
+                tv.setBackgroundColor(Color.parseColor("#141A22"));
+                tv.setPadding(dp(10), dp(10), dp(10), dp(10));
+                return tv;
+            }
+        };
+        srvAd.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+        spSrv.setAdapter(srvAd);
+        spSrv.setBackgroundColor(Color.parseColor("#0B0F14"));
+        spSrv.setSelection(sel);
+        box.addView(spSrv);
+
+        final EditText etNetPort = formField(box, "服务器端口", curPort.length() == 0 ? "62031" : curPort, "62031", false);
+
+        spSrv.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener() {
+            public void onItemSelected(android.widget.AdapterView<?> parent, View view, int position, long i) {
+                if (position >= 0 && position < srv.size()) {
+                    etNetPort.setText(String.valueOf(srv.get(position).port));
+                }
+            }
+
+            public void onNothingSelected(android.widget.AdapterView<?> parent) { }
+        });
         final EditText etTx = formField(box, "发射频率 MHz", hzToMhz(iniGet(lines, "Info", "TXFrequency")), "434.300000", false);
         final EditText etRx = formField(box, "接收频率 MHz", hzToMhz(iniGet(lines, "Info", "RXFrequency")), "434.350000", false);
 
@@ -895,11 +958,16 @@ public class MainActivity extends Activity implements HostCore.Sink {
                         if (id.length() < 4) { setStatus("DMR ID 填一下（数字）", "#FFB74D"); return; }
                         if (pw.length() == 0) { setStatus("主服务器密码填一下，没有就先去 Brandmeister 自助页设置", "#FFB74D"); return; }
 
+                        String srvHost = "";
+                        int srvIdx = spSrv.getSelectedItemPosition();
+                        if (srvIdx >= 0 && srvIdx < srv.size()) srvHost = srv.get(srvIdx).host;
+                        if (srvHost.length() == 0) { setStatus("先选一个主服务器", "#FFB74D"); return; }
+
                         java.util.List<String> out = new ArrayList<String>(lines);
                         iniSet(out, "General", "Callsign", cs);
                         iniSet(out, "General", "Id", id);
                         iniSet(out, "DMR Network", "Password", pw);
-                        iniSet(out, "DMR Network", "Address", etAddr.getText().toString().trim());
+                        iniSet(out, "DMR Network", "Address", srvHost);
                         iniSet(out, "DMR Network", "Port", etNetPort.getText().toString().trim());
                         iniSet(out, "Info", "TXFrequency", mhzToHz(etTx.getText().toString()));
                         iniSet(out, "Info", "RXFrequency", mhzToHz(etRx.getText().toString()));
@@ -914,7 +982,7 @@ public class MainActivity extends Activity implements HostCore.Sink {
                             fo.close();
                             setStatus("已保存：呼号 " + cs + " / ID " + id, "#66BB6A");
                             appendLog("基本设置已保存：呼号 " + cs + "，DMR ID " + id + "，服务器 "
-                                    + etAddr.getText().toString().trim() + ":" + etNetPort.getText().toString().trim());
+                                    + srvHost + ":" + etNetPort.getText().toString().trim());
                             appendLog("重启主机后生效（先点「停止」再「启动主机」）");
                         } catch (Exception e) {
                             setStatus("保存失败：" + e.getMessage(), "#EF5350");
