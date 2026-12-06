@@ -118,36 +118,74 @@ public class MainActivity extends Activity implements HostCore.Sink {
         refreshDevices();
     }
 
+    @Override
+    public void onConfigurationChanged(android.content.res.Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        String logText = tvLog == null ? "" : tvLog.getText().toString();
+        String statusText = tvStatus == null ? "" : tvStatus.getText().toString();
+        int statusColor = tvStatus == null ? Color.parseColor("#FFB74D") : tvStatus.getCurrentTextColor();
+        int modePos = spMode == null ? 0 : spMode.getSelectedItemPosition();
+        String devKey = null;
+        if (spDevice != null) {
+            int p = spDevice.getSelectedItemPosition();
+            if (p >= 0 && p < deviceKeys.size()) devKey = deviceKeys.get(p);
+        }
+        setContentView(buildUi());
+        if (logText.length() > 0) {
+            tvLog.setText(logText);
+        } else {
+            String h = HostCore.history();
+            if (h.length() > 0) tvLog.setText(h);
+        }
+        if (statusText.length() > 0) {
+            tvStatus.setText(statusText);
+            tvStatus.setTextColor(statusColor);
+        }
+        if (modePos > 0) spMode.setSelection(modePos);
+        refreshDevices();
+        if (devKey != null) {
+            int i = deviceKeys.indexOf(devKey);
+            if (i >= 0) spDevice.setSelection(i);
+        }
+    }
+
     private int dp(int v) {
         return (int) TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v, getResources().getDisplayMetrics());
     }
 
     private LinearLayout buildUi() {
+        boolean land = getResources().getConfiguration().orientation
+                == android.content.res.Configuration.ORIENTATION_LANDSCAPE;
+
         LinearLayout root = new LinearLayout(this);
-        root.setOrientation(LinearLayout.VERTICAL);
+        root.setOrientation(land ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
         root.setBackgroundColor(Color.parseColor("#12161C"));
-        root.setPadding(dp(14), dp(14), dp(14), dp(10));
+        root.setPadding(dp(14), land ? dp(10) : dp(14), dp(14), dp(10));
+
+        // 控件列（竖屏直接铺开，横屏放左边一列并可滚动）
+        final LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
 
         TextView title = new TextView(this);
         title.setText("MMDVM 手机主机");
         title.setTextColor(Color.parseColor("#4FC3F7"));
         title.setTextSize(20);
         title.setTypeface(Typeface.DEFAULT_BOLD);
-        root.addView(title);
+        col.addView(title);
 
         TextView sub = new TextView(this);
         sub.setText("手机本地跑 MMDVMHost，蓝牙或 USB 接热点板，WiFi 连 DMR 网络");
         sub.setTextColor(Color.parseColor("#8899AA"));
         sub.setTextSize(12);
-        sub.setPadding(0, dp(2), 0, dp(10));
-        root.addView(sub);
+        sub.setPadding(0, dp(2), 0, land ? dp(6) : dp(10));
+        col.addView(sub);
 
         tvStatus = new TextView(this);
         tvStatus.setText("空闲");
         tvStatus.setTextColor(Color.parseColor("#FFB74D"));
         tvStatus.setTextSize(14);
         tvStatus.setPadding(0, 0, 0, dp(8));
-        root.addView(tvStatus);
+        col.addView(tvStatus);
 
         // 连接方式
         LinearLayout rowMode = new LinearLayout(this);
@@ -174,7 +212,7 @@ public class MainActivity extends Activity implements HostCore.Sink {
             public void onNothingSelected(AdapterView<?> p) { }
         });
         rowMode.addView(spMode);
-        root.addView(rowMode);
+        col.addView(rowMode);
 
         // 设备
         LinearLayout rowDev = new LinearLayout(this);
@@ -200,7 +238,7 @@ public class MainActivity extends Activity implements HostCore.Sink {
             public void onClick(View v) { refreshDevices(); }
         });
         rowDev.addView(btnRefresh);
-        root.addView(rowDev);
+        col.addView(rowDev);
 
         // 按钮
         LinearLayout rowBtn = new LinearLayout(this);
@@ -233,7 +271,7 @@ public class MainActivity extends Activity implements HostCore.Sink {
             public void onClick(View v) { openBasicConfig(); }
         });
         rowBtn.addView(btnCfg);
-        root.addView(rowBtn);
+        col.addView(rowBtn);
 
         // 服务器 / 呼号库（对齐 PC 面板「服务器与数据」页）
         LinearLayout rowData = new LinearLayout(this);
@@ -260,10 +298,10 @@ public class MainActivity extends Activity implements HostCore.Sink {
         btnRepair.setTextSize(13);
         btnRepair.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         btnRepair.setOnClickListener(new View.OnClickListener() {
-            public void onClick(View v) { repairBluetooth(); }
+            public void onClick(View v) { confirmRepair(); }
         });
         rowData.addView(btnRepair);
-        root.addView(rowData);
+        col.addView(rowData);
 
         // 日志工具行
         LinearLayout rowLog = new LinearLayout(this);
@@ -298,12 +336,11 @@ public class MainActivity extends Activity implements HostCore.Sink {
             public void onClick(View v) { openAbout(); }
         });
         rowLog.addView(btnAbout);
-        root.addView(rowLog);
 
         // 日志
         ScrollView sv = new ScrollView(this);
         LinearLayout.LayoutParams lpSv = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f);
-        lpSv.topMargin = dp(10);
+        lpSv.topMargin = dp(land ? 6 : 10);
         sv.setLayoutParams(lpSv);
         sv.setBackgroundColor(Color.parseColor("#0B0F14"));
 
@@ -314,14 +351,44 @@ public class MainActivity extends Activity implements HostCore.Sink {
         tvLog.setPadding(dp(8), dp(8), dp(8), dp(8));
         tvLog.setMovementMethod(new ScrollingMovementMethod());
         sv.addView(tvLog);
-        root.addView(sv);
 
         TextView tip = new TextView(this);
         tip.setText("提示：点「自动识别」会自动挑出 MMDVM 设备（蓝牙按名字匹配，USB 认 CH340/CP210x/FTDI 芯片）。蓝牙模式先在系统里配对热点板；USB 模式用 OTG 线接板子并允许授权。运行中可直接锁屏，通知栏可停止。");
         tip.setTextColor(Color.parseColor("#78909C"));
         tip.setTextSize(11);
         tip.setPadding(0, dp(8), 0, 0);
-        root.addView(tip);
+
+        if (land) {
+            // 横屏：左边一列控件（放不下就自己滚动），右边整块给日志
+            LinearLayout leftScrollBox = new LinearLayout(this);
+            leftScrollBox.setOrientation(LinearLayout.VERTICAL);
+            leftScrollBox.addView(col);
+            leftScrollBox.addView(tip);
+
+            ScrollView leftSv = new ScrollView(this);
+            LinearLayout.LayoutParams lpLeft =
+                    new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 0.46f);
+            lpLeft.rightMargin = dp(12);
+            leftSv.setLayoutParams(lpLeft);
+            leftSv.setFillViewport(true);
+            leftSv.addView(leftScrollBox);
+            root.addView(leftSv);
+
+            LinearLayout right = new LinearLayout(this);
+            right.setOrientation(LinearLayout.VERTICAL);
+            LinearLayout.LayoutParams lpRight =
+                    new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 0.54f);
+            right.setLayoutParams(lpRight);
+            rowLog.setPadding(0, 0, 0, 0);
+            right.addView(rowLog);
+            right.addView(sv);
+            root.addView(right);
+        } else {
+            root.addView(col);
+            root.addView(rowLog);
+            root.addView(sv);
+            root.addView(tip);
+        }
 
         return root;
     }
@@ -1331,6 +1398,22 @@ public class MainActivity extends Activity implements HostCore.Sink {
     // ---------- 蓝牙重配 ----------
 
     /** 蓝牙 -1（socket closed）多半是配对记录失效，这里做一键解绑 + 重新配对 */
+    private void confirmRepair() {
+        int mode = spMode == null ? 0 : spMode.getSelectedItemPosition();
+        if (mode != 0) {
+            setStatus("重配蓝牙只用于「蓝牙串口」模式", "#FFB74D");
+            return;
+        }
+        new android.app.AlertDialog.Builder(this)
+                .setTitle("重配蓝牙？")
+                .setMessage("会先解绑当前蓝牙配对，再重新发起配对（系统弹窗点允许即可）。\n\n只有在反复连不上、日志提示配对失效时才需要。")
+                .setNegativeButton("取消", null)
+                .setPositiveButton("重配", new android.content.DialogInterface.OnClickListener() {
+                    public void onClick(android.content.DialogInterface d, int w) { repairBluetooth(); }
+                })
+                .show();
+    }
+
     private void repairBluetooth() {
         int mode = spMode == null ? 0 : spMode.getSelectedItemPosition();
         if (mode != 0) {
