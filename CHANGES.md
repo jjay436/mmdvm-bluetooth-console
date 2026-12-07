@@ -1,4 +1,24 @@
-## v1.21（2026-12-06）
+## v1.22（2026-12-07）
+
+修复通话声音时大时小、断续。
+
+问题定性：不是音量被调低，是话音帧丢了。手机端只做数据转发，音量由板子调制电平（TXLevel/RXLevel=50）决定，
+代码里没有任何自动降音量逻辑。日志里的 `lost audio for 363ms filling in`、
+`network watchdog has expired … 56% packet loss` 就是丢帧证据，丢帧只能补静音。
+
+改动（手机端）：
+- HostService 启动时申请 PARTIAL_WAKE_LOCK + WIFI_MODE_FULL_HIGH_PERF，停止/销毁时释放
+  （此前 Manifest 申请了 WAKE_LOCK 却从未使用，锁屏后 CPU 休眠会挂起桥接线程）
+- bridge-up / bridge-down 抬到 THREAD_PRIORITY_URGENT_AUDIO
+- 桥接缓冲 512 → 4096 字节
+- 运行日志 250ms 合并刷新，只在日志页可见时 setText；此前每行全量重排三万字，主线程卡顿会拖住桥接
+- versionCode 22 / versionName 1.22
+
+PC 端：版本号同步到 1.22，本轮无功能改动。
+
+已知限制（非代码问题）：
+- 蓝牙与 2.4GHz Wi-Fi 共用天线，Wi-Fi 连 BM 时会有抖动，建议 5GHz 或 OTG USB 线接板
+- 对端一直反馈声音偏小（非断续）时，把 [Modem] TXLevel 从 50 提到 70 左右## v1.21（2026-12-06）
 
 新增 APRS-IS 上传，PC 与手机同步。
 

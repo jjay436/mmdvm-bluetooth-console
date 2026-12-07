@@ -486,7 +486,12 @@ public final class HostCore {
     private static void startBridge() {
         tUp = new Thread(new Runnable() {
             public void run() {
-                byte[] buf = new byte[512];
+                // 话音帧是实时流，抬高优先级避免被 UI/网络线程抢占后成批补发
+                try {
+                    android.os.Process.setThreadPriority(
+                            android.os.Process.THREAD_PRIORITY_URGENT_AUDIO);
+                } catch (Throwable ignored) { }
+                byte[] buf = new byte[4096];
                 try {
                     while (!stopping) {
                         int n;
@@ -516,7 +521,11 @@ public final class HostCore {
 
         tDown = new Thread(new Runnable() {
             public void run() {
-                byte[] buf = new byte[512];
+                try {
+                    android.os.Process.setThreadPriority(
+                            android.os.Process.THREAD_PRIORITY_URGENT_AUDIO);
+                } catch (Throwable ignored) { }
+                byte[] buf = new byte[4096];
                 try {
                     while (!stopping) {
                         int n = PtyMux.readMaster(ptyFd, buf);

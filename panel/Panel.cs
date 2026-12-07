@@ -123,7 +123,7 @@ namespace MmDvmPanel
         Label _lblUpd;
         string _pkgUrl = "";
         string _manVer = "";
-        const string AppVersion = "1.21";
+        const string AppVersion = "1.22";
         // 内置在 exe 里的主机程序与默认配置：首次运行自动释放，做到“下一个 exe 就能跑”
         const string ResHost = "MMDVMHost.exe";
         const string ResIni = "MMDVM.ini";

@@ -7,8 +7,10 @@ import android.app.PendingIntent;
 import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
+import android.net.wifi.WifiManager;
 import android.os.Build;
 import android.os.IBinder;
+import android.os.PowerManager;
 
 /** 前台服务：保证锁屏/切后台时 MMDVMHost 不被回收 */
 public class HostService extends Service implements HostCore.Sink {
@@ -23,6 +25,36 @@ public class HostService extends Service implements HostCore.Sink {
     private static final int NOTI_ID = 2001;
 
     private NotificationManager nm;
+    private PowerManager.WakeLock wakeLock;
+    private WifiManager.WifiLock wifiLock;
+
+    /** 锁屏/息屏时保持 CPU 与 Wi-Fi 唤醒，否则桥接线程被挂起会丢话音帧 */
+    private void acquireLocks() {
+        try {
+            if (wakeLock == null) {
+                PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
+                wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "mmdvm:host");
+                wakeLock.setReferenceCounted(false);
+            }
+            if (!wakeLock.isHeld()) wakeLock.acquire();
+        } catch (Throwable ignored) { }
+        try {
+            if (wifiLock == null) {
+                WifiManager wm = (WifiManager) getApplicationContext()
+                        .getSystemService(Context.WIFI_SERVICE);
+                int mode = (Build.VERSION.SDK_INT >= 29)
+                        ? WifiManager.WIFI_MODE_FULL_HIGH_PERF : WifiManager.WIFI_MODE_FULL;
+                wifiLock = wm.createWifiLock(mode, "mmdvm:wifi");
+                wifiLock.setReferenceCounted(false);
+            }
+            if (!wifiLock.isHeld()) wifiLock.acquire();
+        } catch (Throwable ignored) { }
+    }
+
+    private void releaseLocks() {
+        try { if (wakeLock != null && wakeLock.isHeld()) wakeLock.release(); } catch (Throwable ignored) { }
+        try { if (wifiLock != null && wifiLock.isHeld()) wifiLock.release(); } catch (Throwable ignored) { }
+    }
 
     @Override
     public void onCreate() {
@@ -46,12 +78,14 @@ public class HostService extends Service implements HostCore.Sink {
 
         if (ACTION_STOP.equals(intent.getAction())) {
             HostCore.stop();
+            releaseLocks();
             stopForeground(true);
             stopSelf();
             return START_NOT_STICKY;
         }
 
         startForeground(NOTI_ID, buildNotification("正在启动…", false));
+        acquireLocks();
 
         String mode = intent.getStringExtra(EXTRA_MODE);
         if (mode != null) {
@@ -96,6 +130,7 @@ public class HostService extends Service implements HostCore.Sink {
     public void onDestroy() {
         HostCore.removeSink(this);
         HostCore.stop();
+        releaseLocks();
         super.onDestroy();
     }
 

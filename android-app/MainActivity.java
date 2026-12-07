@@ -79,6 +79,17 @@ public class MainActivity extends Activity implements HostCore.Sink {
     private android.widget.FrameLayout logHost;
     private boolean idsLoading = false;
 
+    // 日志渲染节流：逐行 setText 会在通话密集时把主线程拖住、间接造成丢帧
+    private final StringBuilder logTextBuf = new StringBuilder();
+    private boolean logFlushPending = false;
+    private final Runnable logFlushRun = new Runnable() {
+        public void run() {
+            logFlushPending = false;
+            if (tvLog == null) return;
+            if (tvLog.isShown()) tvLog.setText(logTextBuf.toString());
+        }
+    };
+
     // APRS-IS 上传
     private AprsUploader aprs;
     private TextView tvAprsState;
@@ -164,7 +175,11 @@ public class MainActivity extends Activity implements HostCore.Sink {
 
         HostCore.addSink(this);
         String h = HostCore.history();
-        if (h.length() > 0) tvLog.setText(h);
+        if (h.length() > 0) {
+            logTextBuf.setLength(0);
+            logTextBuf.append(h);
+            tvLog.setText(h);
+        }
 
         if (HostCore.isRunning()) {
             setStatus("运行中", "#66BB6A");
@@ -201,10 +216,16 @@ public class MainActivity extends Activity implements HostCore.Sink {
         }
         setContentView(buildUi());
         if (logText.length() > 0) {
+            logTextBuf.setLength(0);
+            logTextBuf.append(logText);
             tvLog.setText(logText);
         } else {
             String h = HostCore.history();
-            if (h.length() > 0) tvLog.setText(h);
+            if (h.length() > 0) {
+                logTextBuf.setLength(0);
+                logTextBuf.append(h);
+                tvLog.setText(h);
+            }
         }
         if (statusText.length() > 0) {
             tvStatus.setText(statusText);
@@ -669,6 +690,10 @@ public class MainActivity extends Activity implements HostCore.Sink {
 
     /** 日志二级菜单：全屏弹窗里看日志、复制、清屏 */
     private void openLogDialog() {
+        if (tvLog != null) {
+            String h = logTextBuf.length() > 0 ? logTextBuf.toString() : HostCore.history();
+            if (h.length() > 0) tvLog.setText(h);
+        }
         if (tvLog.getParent() instanceof ViewGroup) {
             ((ViewGroup) tvLog.getParent()).removeView(tvLog);
         }
@@ -2787,10 +2812,12 @@ public class MainActivity extends Activity implements HostCore.Sink {
         trackActivity(line);
         trackCall(line);
         if (line.indexOf("voice header") >= 0) ensureIds();
-        String t = tvLog.getText().toString();
-        t = line + "\n" + t;
-        if (t.length() > 30000) t = t.substring(0, 30000);
-        tvLog.setText(t);
+        logTextBuf.insert(0, line + "\n");
+        if (logTextBuf.length() > 30000) logTextBuf.setLength(30000);
+        if (!logFlushPending && tvLog != null) {
+            logFlushPending = true;
+            tvLog.postDelayed(logFlushRun, 250);
+        }
     }
 
     private void setStatus(String text, String color) {
