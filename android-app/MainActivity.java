@@ -81,6 +81,8 @@ public class MainActivity extends Activity implements HostCore.Sink {
 
     // 日志渲染节流：逐行 setText 会在通话密集时把主线程拖住、间接造成丢帧
     private final StringBuilder logTextBuf = new StringBuilder();
+    private final java.util.ArrayList<String> logQueue = new java.util.ArrayList<String>();
+    private boolean logPostPending = false;
     private boolean logFlushPending = false;
     private final Runnable logFlushRun = new Runnable() {
         public void run() {
@@ -2064,8 +2066,8 @@ public class MainActivity extends Activity implements HostCore.Sink {
         });
         box.addView(btnPc);
 
-        final EditText etLat = formField(box, "纬度（固定坐标用）", iniGet(lines, "APRS", "Lat"), "23.0207", false);
-        final EditText etLon = formField(box, "经度（固定坐标用）", iniGet(lines, "APRS", "Lon"), "113.7518", false);
+        final EditText etLat = formField(box, "纬度（固定坐标用）", iniGet(lines, "APRS", "Lat"), "点「取 GPS」或手填", false);
+        final EditText etLon = formField(box, "经度（固定坐标用）", iniGet(lines, "APRS", "Lon"), "点「取 GPS」或手填", false);
         final EditText etCm = formField(box, "备注 Comment", iniGet(lines, "APRS", "Comment"), "MMDVM DMR", false);
         String iv0 = iniGet(lines, "APRS", "Interval");
         final EditText etIv = formField(box, "上传间隔（分钟）", iv0.length() == 0 ? "10" : iv0, "10", false);
@@ -2154,13 +2156,18 @@ public class MainActivity extends Activity implements HostCore.Sink {
         logSv.addView(aprsLogView);
         box.addView(logSv);
 
-        ScrollView sv = new ScrollView(this);
+        final ScrollView sv = new ScrollView(this);
         sv.addView(box);
 
         btnStartA.setOnClickListener(new View.OnClickListener() {
             public void onClick(View v) {
-                saveAprsForm(etHost, etPort, etCall, etPass, etLat, etLon, etCm, etIv, spSrc, cbQso, cbEnable);
-                startAprsNow();
+                cbEnable.setChecked(true);            // 点了开始就是在用 APRS，勾选状态跟实际保持一致
+                boolean saved = saveAprsForm(etHost, etPort, etCall, etPass, etLat, etLon, etCm, etIv, spSrc, cbQso, cbEnable);
+                if (saved) startAprsNow();
+                // 内容比屏幕高，日志区在下面，滚到底让人看得见结果
+                sv.post(new Runnable() {
+                    public void run() { sv.fullScroll(View.FOCUS_DOWN); }
+                });
             }
         });
 
@@ -2196,7 +2203,11 @@ public class MainActivity extends Activity implements HostCore.Sink {
                                 EditText etLat, EditText etLon, EditText etCm, EditText etIv,
                                 Spinner spSrc, CheckBox cbQso, CheckBox cbEnable) {
         String cs = etCall.getText().toString().trim().toUpperCase();
-        if (cs.length() < 3) { setStatus("APRS 呼号填一下（例如 BD7MSL-10）", "#FFB74D"); return false; }
+        if (cs.length() < 3) {
+            setStatus("APRS 呼号填一下（例如 BD7MSL-10）", "#FFB74D");
+            aprsAppend("✕ 呼号没填，例如 BD7MSL-10");
+            return false;
+        }
         String ps = etPass.getText().toString().trim();
         if (ps.length() == 0) ps = String.valueOf(AprsUploader.passcodeOf(cs));
 
@@ -2206,6 +2217,7 @@ public class MainActivity extends Activity implements HostCore.Sink {
         double lo = toDoubleOr(etLon.getText().toString(), 999);
         if (Math.abs(la) > 90 || Math.abs(lo) > 180) {
             setStatus("纬度/经度填一下（或点「取 GPS」）", "#FFB74D");
+            aprsAppend("✕ 纬度/经度还是空的：点「取 GPS」或手填");
             return false;
         }
 
@@ -2783,15 +2795,32 @@ public class MainActivity extends Activity implements HostCore.Sink {
 
     @Override
     public void onLog(final String line) {
+        // 日志是每秒十几行的高频流，逐行 runOnUiThread 会把主线程消息队列灌满，
+        // 主线程一忙就会跟桥接线程抢 CPU，间接造成丢帧。这里攒一批，一次投递。
+        final boolean hintRepair = !repairHintShown && line.indexOf("read failed") >= 0;
+        final boolean hintLogin = !loginHintShown && line.indexOf("Login to the master has failed") >= 0;
+        boolean needPost;
+        synchronized (logQueue) {
+            logQueue.add(line);
+            needPost = !logPostPending;
+            if (needPost) logPostPending = true;
+        }
+        if (!needPost) return;
         runOnUiThread(new Runnable() {
             public void run() {
-                appendLog(line);
-                if (!repairHintShown && line.indexOf("read failed") >= 0) {
+                java.util.ArrayList<String> batch;
+                synchronized (logQueue) {
+                    batch = new java.util.ArrayList<String>(logQueue);
+                    logQueue.clear();
+                    logPostPending = false;
+                }
+                for (int i = 0; i < batch.size(); i++) appendLog(batch.get(i));
+                if (hintRepair && !repairHintShown) {
                     repairHintShown = true;
                     setStatus("蓝牙被板子直接断开，配对可能失效 → 点「重配蓝牙」", "#FFB74D");
                     appendLog("提示：这是配对记录失效的典型现象，点上面「重配蓝牙」清掉重配一次即可");
                 }
-                if (!loginHintShown && line.indexOf("Login to the master has failed") >= 0) {
+                if (hintLogin && !loginHintShown) {
                     loginHintShown = true;
                     setStatus("BM 登录被拒：检查 DMR ID 和密码", "#EF5350");
                     appendLog("提示：Brandmeister 拒绝了认证。先看「配置」里的 DMR ID 位数对不对"

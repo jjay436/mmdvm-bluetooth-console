@@ -19,6 +19,8 @@ public final class IdsLookup {
     private static final HashMap<String, Integer> byCall = new HashMap<String, Integer>();
     private static final HashMap<String, Integer> byId = new HashMap<String, Integer>();
     private static boolean loaded = false;
+    /** 已经尝试过加载（不管成功与否）。避免文件缺失时每次语音头都去读一遍 16 MB */
+    private static boolean tried = false;
 
     private IdsLookup() { }
 
@@ -32,8 +34,8 @@ public final class IdsLookup {
 
     /** 载入 ids-detail.dat，重复调用只做一次 */
     public static synchronized void load(File dir) {
-        if (loaded) return;
-        loaded = true;
+        if (tried) return;
+        tried = true;
         File f = new File(dir, FILE);
         if (!f.exists()) return;
         BufferedReader r = null;
@@ -52,10 +54,12 @@ public final class IdsLookup {
                 int p2 = line.indexOf('|', p1 + 1);
                 String call = p2 > 0 ? line.substring(p1 + 1, p2) : line.substring(p1 + 1);
                 if (call.length() > 0) byCall.put(call.toUpperCase(), i);
-                if (i % 50000 == 0 && i > 0) { /* 让 GC 有机会喘口气 */ }
             }
             rows = tmp.toArray(new String[tmp.size()]);
-        } catch (Throwable ignored) {
+            loaded = true;
+        } catch (Throwable t) {
+            // 文件损坏时保持 loaded=false，用户可以点「呼号库」重新下载
+            loaded = false;
         } finally {
             try { if (r != null) r.close(); } catch (Throwable ignored) { }
         }
@@ -67,6 +71,7 @@ public final class IdsLookup {
         byCall.clear();
         byId.clear();
         loaded = false;
+        tried = false;
         load(dir);
     }
 

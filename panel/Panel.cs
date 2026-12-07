@@ -15,6 +15,12 @@ using System.Windows.Forms;
 
 namespace MmDvmPanel
 {
+    // 版本号只在这里出现一次，界面、更新检查、APRS 登录串统一引用
+    static class Ver
+    {
+        public const string Cur = "1.23";
+    }
+
     static class Theme
     {
         public static readonly Color Bg = Color.FromArgb(13, 16, 21);
@@ -123,7 +129,7 @@ namespace MmDvmPanel
         Label _lblUpd;
         string _pkgUrl = "";
         string _manVer = "";
-        const string AppVersion = "1.22";
+        const string AppVersion = Ver.Cur;
         // 内置在 exe 里的主机程序与默认配置：首次运行自动释放，做到“下一个 exe 就能跑”
         const string ResHost = "MMDVMHost.exe";
         const string ResIni = "MMDVM.ini";
@@ -3115,16 +3121,33 @@ namespace MmDvmPanel
                 if (path != _tailPath) { _tailPath = path; _tailPos = -1; }
                 using (var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
                 {
-                    if (_tailPos < 0 || _tailPos > fs.Length) _tailPos = fs.Length;
+                    long len = fs.Length;
+                    // 首次只从当前末尾往后跟，不回放历史
+                    if (_tailPos < 0 || _tailPos > len) { _tailPos = len; return; }
+                    if (len <= _tailPos) return;
+
+                    int want = (int)Math.Min(len - _tailPos, 4 * 1024 * 1024);
+                    byte[] buf = new byte[want];
                     fs.Seek(_tailPos, SeekOrigin.Begin);
-                    using (var sr = new StreamReader(fs, Encoding.UTF8))
+                    int read = 0;
+                    while (read < want)
                     {
-                        string line;
-                        while ((line = sr.ReadLine()) != null)
-                        {
-                            if (line.Trim().Length > 0) HandleLine(line);
-                        }
-                        _tailPos = fs.Position;
+                        int n = fs.Read(buf, read, want - read);
+                        if (n <= 0) break;
+                        read += n;
+                    }
+                    // 只处理到最后一个换行为止，把可能被截断的半行留给下一轮。
+                    // 原来用 StreamReader + fs.Position，预读缓冲会让位置跳过一批行，通联记录会漏。
+                    int lastNl = -1;
+                    for (int i = read - 1; i >= 0; i--) { if (buf[i] == (byte)'\n') { lastNl = i; break; } }
+                    if (lastNl < 0) return;
+                    _tailPos += lastNl + 1;
+
+                    string text = Encoding.UTF8.GetString(buf, 0, lastNl + 1);
+                    foreach (string raw in text.Split('\n'))
+                    {
+                        string s = raw.TrimEnd('\r');
+                        if (s.Trim().Length > 0) HandleLine(s);
                     }
                 }
             }
@@ -3373,6 +3396,15 @@ namespace MmDvmPanel
         volatile bool _online;
         DateTime _last = DateTime.MinValue;
 
+        // 每次 Start/Stop 递增。断线重连、或刚停止又立刻启动时，旧线程凭代数不符立刻退出，
+        // 否则会出现两个接收线程同时连着服务器、多个发送线程重复发位置包。
+        int _gen;
+        int _txGen;
+        // _sendLock 只管生命周期字段（极快，不含网络 IO）；_writeLock 只包住写 socket。
+        // 分开是为了「点停止」时不用等一次可能阻塞的写操作，否则界面会僵住。
+        readonly object _sendLock = new object();
+        readonly object _writeLock = new object();
+
         public bool Running { get { return _run; } }
         public bool Online { get { return _online; } }
         public DateTime LastSend { get { return _last; } }
@@ -3426,7 +3458,7 @@ namespace MmDvmPanel
         // 收到新呼号时发一条通联摘要，同一个呼号 60 秒内只发一次
         public void Qso(string call, string target, string src)
         {
-            if (!SendQso || !_run || _w == null) return;
+            if (!SendQso || !_run) return;
             if (string.IsNullOrEmpty(call)) return;
             if (call == _lastQsoCall && (DateTime.Now - _lastQso).TotalSeconds < 60) return;
             _lastQsoCall = call;
@@ -3439,36 +3471,55 @@ namespace MmDvmPanel
             sb.Append("RX ").Append(call);
             if (t.Length > 0) sb.Append(' ').Append(t);
             if (s.Length > 0) sb.Append(' ').Append(s);
-            Send(Call + ">APRS,TCPIP*:>" + sb.ToString());
+            string pkt = Call + ">APRS,TCPIP*:>" + sb.ToString();
+            // 这个调用来自界面刷新和日志回调，不能在 UI 线程上直接写 socket：
+            // 服务器一慢，整个界面就跟着卡住
+            ThreadPool.QueueUserWorkItem(delegate (object st) { Send(pkt); });
         }
 
         public void Start()
         {
-            if (_run) return;
-            _run = true;
-            _th = new Thread(Loop) { IsBackground = true };
-            _th.Start();
+            lock (_sendLock)
+            {
+                if (_run) return;
+                _run = true;
+                _online = false;
+                _last = DateTime.MinValue;
+                _gen++;
+                int gen = _gen;
+                _th = new Thread(delegate () { Loop(gen); });
+                _th.IsBackground = true;
+                _th.Name = "aprs-rx";
+                _th.Start();
+            }
         }
 
         public void Stop()
         {
-            _run = false;
-            _online = false;
-            try { if (_w != null) _w.Flush(); } catch { }
-            try { if (_tcp != null) _tcp.Close(); } catch { }
-            _w = null;
-            _tcp = null;
+            TcpClient tcp;
+            lock (_sendLock)
+            {
+                _run = false;
+                _gen++;            // 让所有在跑的旧线程失效
+                _online = false;
+                _th = null;
+                tcp = _tcp;
+                _tcp = null;
+                _w = null;
+            }
+            try { if (tcp != null) tcp.Close(); } catch { }
             State(false, "已停止");
         }
 
         bool Send(string line)
         {
             if (line == null) return false;
+            StreamWriter w;
+            lock (_sendLock) { w = _w; }
+            if (w == null) return false;
             try
             {
-                if (_w == null) return false;
-                _w.WriteLine(line);
-                _w.Flush();
+                lock (_writeLock) { w.WriteLine(line); }   // AutoFlush=true，不需要再 Flush
                 _last = DateTime.Now;
                 Log("> " + line);
                 return true;
@@ -3476,26 +3527,38 @@ namespace MmDvmPanel
             catch (Exception ex) { Log("× 发送失败：" + ex.Message); return false; }
         }
 
-        void Loop()
+        void Loop(int gen)
         {
-            while (_run)
+            while (_run && gen == _gen)
             {
+                TcpClient tcp = null;
                 try
                 {
                     Log("连接 " + Host + ":" + Port + " …");
-                    _tcp = new TcpClient();
-                    _tcp.Connect(Host, Port);
-                    var st = _tcp.GetStream();
+                    tcp = new TcpClient();
+                    tcp.Connect(Host, Port);
+                    if (!_run || gen != _gen) break;
+
+                    var st = tcp.GetStream();
                     var rd = new StreamReader(st, Encoding.ASCII);
-                    _w = new StreamWriter(st, Encoding.ASCII) { AutoFlush = true, NewLine = "\r\n" };
-                    string login = "user " + Call + " pass " + Pass + " vers MMDVM-Panel 1.20";
-                    _w.WriteLine(login);
-                    Log("> " + login);
+                    var w = new StreamWriter(st, Encoding.ASCII) { AutoFlush = true, NewLine = "\r\n" };
+                    lock (_sendLock) { _tcp = tcp; _w = w; }
+
+                    string login = "user " + Call + " pass " + Pass + " vers MMDVM-Panel " + Ver.Cur;
+                    try { w.WriteLine(login); } catch { }
+                    // passcode 一律不进日志，截屏/贴图不外泄
+                    Log("> user " + Call + " pass **** vers MMDVM-Panel " + Ver.Cur);
                     State(true, "已连上 " + Host + "，等待确认");
-                    var sender = new Thread(SendLoop) { IsBackground = true };
+
+                    int txGen;
+                    lock (_sendLock) { txGen = ++_txGen; }
+                    var sender = new Thread(delegate () { SendLoop(gen, txGen); });
+                    sender.IsBackground = true;
+                    sender.Name = "aprs-tx";
                     sender.Start();
+
                     string line;
-                    while (_run && (line = rd.ReadLine()) != null)
+                    while (_run && gen == _gen && (line = rd.ReadLine()) != null)
                     {
                         line = line.Trim();
                         if (line.Length == 0) continue;
@@ -3509,27 +3572,33 @@ namespace MmDvmPanel
                         }
                     }
                 }
-                catch (Exception ex) { Log("× " + ex.Message); }
+                catch (Exception ex) { if (_run && gen == _gen) Log("× " + ex.Message); }
+
                 _online = false;
-                _w = null;
-                try { if (_tcp != null) _tcp.Close(); } catch { }
-                if (_run)
+                lock (_sendLock)
+                {
+                    // 只清理自己这一代的连接，别把新连接的句柄关掉
+                    if (ReferenceEquals(_tcp, tcp)) { _tcp = null; _w = null; }
+                }
+                try { if (tcp != null) tcp.Close(); } catch { }
+
+                if (_run && gen == _gen)
                 {
                     State(false, "连接断开，5 秒后重连");
                     Log("连接断开，5 秒后重连…");
-                    Thread.Sleep(5000);
+                    for (int i = 0; i < 50 && _run && gen == _gen; i++) Thread.Sleep(100);
                 }
             }
         }
 
-        void SendLoop()
+        void SendLoop(int gen, int txGen)
         {
             Send(PositionPacket());
             Send(StatusPacket());
-            while (_run)
+            while (_run && gen == _gen && txGen == _txGen)
             {
                 Thread.Sleep(30000);
-                if (!_run) break;
+                if (!_run || gen != _gen || txGen != _txGen) break;
                 if ((DateTime.Now - _last).TotalMinutes >= Math.Max(1, IntervalMin))
                 {
                     Send(PositionPacket());

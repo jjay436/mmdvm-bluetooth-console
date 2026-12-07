@@ -178,6 +178,14 @@ public final class HostCore {
                     log("MMDVMHost 已启动  pid=" + pidOf(proc));
 
                     // 5. 起线程
+                    // 用户在「正在连接」阶段点了停止：这时 host 已经拉起，必须回滚，
+                    // 否则会留下一个没人桥接的 MMDVMHost 进程，界面却显示「运行中」
+                    if (stopping) {
+                        log("启动过程中被停止，已回滚");
+                        cleanup();
+                        status("已停止", false);
+                        return;
+                    }
                     startLogPump();
                     startBridge();
 
@@ -361,7 +369,17 @@ public final class HostCore {
             }
         }
         if (!wrotePort) {
-            int idx = lines.indexOf("[Modem]");
+            // 不能用 lines.indexOf("[Modem]")：大小写或行尾空格不一致就找不到，
+            // 会在文件末尾追加第二个 [Modem] 段，端口配置反而失效
+            int idx = -1;
+            for (int i = 0; i < lines.size(); i++) {
+                String t = lines.get(i).trim();
+                if (t.length() > 2 && t.charAt(0) == '[' && t.charAt(t.length() - 1) == ']'
+                        && t.substring(1, t.length() - 1).trim().equalsIgnoreCase("Modem")) {
+                    idx = i;
+                    break;
+                }
+            }
             if (idx < 0) {
                 lines.add("[Modem]");
                 idx = lines.size() - 1;
@@ -492,12 +510,21 @@ public final class HostCore {
                             android.os.Process.THREAD_PRIORITY_URGENT_AUDIO);
                 } catch (Throwable ignored) { }
                 byte[] buf = new byte[4096];
+                int usbFails = 0;
                 try {
                     while (!stopping) {
                         int n;
                         if (usb != null) {
                             n = usb.read(buf, 200);
-                            if (n <= 0) continue;
+                            if (n < 0) {
+                                // bulkTransfer 出错会一路返回 -1；不加以节制就是死循环把核跑满
+                                usbFails++;
+                                if (usbFails > 200) throw new Exception("USB 读取连续失败，设备可能已拔出");
+                                Thread.sleep(20);
+                                continue;
+                            }
+                            usbFails = 0;
+                            if (n == 0) continue;   // 超时，正常情况
                         } else if (linkIn != null) {
                             n = linkIn.read(buf);
                             if (n <= 0) break;

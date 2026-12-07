@@ -60,7 +60,7 @@ if (Test-Path $baseApk) { Remove-Item $baseApk -Force }
     --manifest (Join-Path $root "AndroidManifest.xml") `
     -A (Join-Path $root "assets") `
     --min-sdk-version 24 --target-sdk-version 28 `
-    --version-code 22 --version-name "1.22"
+    --version-code 23 --version-name "1.23"
 if ($LASTEXITCODE -ne 0) { throw "aapt2 link 失败" }
 
 # ---------- 4. Java 编译 ----------

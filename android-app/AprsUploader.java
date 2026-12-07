@@ -13,6 +13,9 @@ import java.util.Locale;
  */
 public class AprsUploader {
 
+    /** 登录串里的版本标识，发版时跟 build.ps1 一起改 */
+    public static final String VER = "1.23";
+
     public interface Listener {
         void onLog(String line);
 
@@ -42,6 +45,14 @@ public class AprsUploader {
     private volatile long lastPosAt;
     private String lastQsoCall = "";
     private long lastQsoAt;
+
+    /** 每次 start/stop 递增，旧线程看见代数变了立刻退出，避免停止后马上启动出现两条连接 */
+    private volatile int gen;
+    private volatile boolean txAlive;
+    private final Object qsoLock = new Object();
+    /** 通联包统一排队发，避免每次呼叫都 new 一个线程 */
+    private final java.util.concurrent.ExecutorService qsoExec =
+            java.util.concurrent.Executors.newSingleThreadExecutor();
 
     public AprsUploader(Listener l) {
         this.listener = l;
@@ -104,16 +115,18 @@ public class AprsUploader {
         String t = target == null ? "" : target.trim().toUpperCase(Locale.US);
         if (t.length() == 0) return;
         long now = System.currentTimeMillis();
-        if (t.equals(lastQsoCall) && now - lastQsoAt < 60000L) return;
-        lastQsoCall = t;
-        lastQsoAt = now;
+        synchronized (qsoLock) {
+            if (t.equals(lastQsoCall) && now - lastQsoAt < 60000L) return;
+            lastQsoCall = t;
+            lastQsoAt = now;
+        }
         String tg = talkgroup == null ? "" : talkgroup.trim();
         String net = (src != null && src.indexOf("网络") >= 0) ? "NET" : "RF";
         final String pkt = myCall() + ">APRS,TCPIP*:>RX " + t + (tg.length() > 0 ? " " + tg : "") + " " + net;
-        // 通联是从界面线程回来的，网络写必须离开主线程，否则抛 NetworkOnMainThreadException
-        new Thread(new Runnable() {
+        // 通联回调来自界面线程，网络写必须排队到后台，否则抛 NetworkOnMainThreadException
+        qsoExec.execute(new Runnable() {
             public void run() { send(pkt); }
-        }, "aprs-qso").start();
+        });
     }
 
     private String myCall() {
@@ -130,9 +143,12 @@ public class AprsUploader {
         online = false;
         lastSendAt = 0;
         lastPosAt = 0;
+        txAlive = false;
+        gen++;
+        final int myGen = gen;
         rxThread = new Thread(new Runnable() {
             public void run() {
-                rxLoop();
+                rxLoop(myGen);
             }
         }, "aprs-rx");
         rxThread.start();
@@ -140,10 +156,12 @@ public class AprsUploader {
 
     public void stop() {
         running = false;
+        gen++;                 // 让在跑的收发线程立刻失效
         online = false;
         Thread t = txThread;
         txThread = null;
         if (t != null) t.interrupt();
+        rxThread = null;
         closeQuietly();
         if (listener != null) listener.onState(false, "已停止");
         log("■ 已停止上传");
@@ -172,22 +190,24 @@ public class AprsUploader {
         if (listener != null) listener.onLog(s);
     }
 
-    private void rxLoop() {
-        while (running) {
+    private void rxLoop(final int myGen) {
+        while (running && myGen == gen) {
             try {
                 log("→ 连接 " + host + ":" + port);
                 Socket s = new Socket();
                 s.connect(new InetSocketAddress(host, port), 15000);
+                if (!running || myGen != gen) { try { s.close(); } catch (Exception ignored) { } break; }
                 s.setKeepAlive(true);
                 sock = s;
                 OutputStreamWriter ow = new OutputStreamWriter(s.getOutputStream(), "ISO-8859-1");
                 out = ow;
+                // 不带 filter：别人台站的包我们一律丢弃，白占流量
                 send("user " + myCall() + " pass " + (pass == null ? "" : pass.trim())
-                        + " vers MMDVMPanel 1.21 filter m/60");
+                        + " vers MMDVMPhone " + VER);
                 BufferedReader r = new BufferedReader(
                         new InputStreamReader(s.getInputStream(), "ISO-8859-1"));
                 String l;
-                while (running && (l = r.readLine()) != null) {
+                while (running && myGen == gen && (l = r.readLine()) != null) {
                     if (l.startsWith("# logresp")) {
                         boolean ok = l.indexOf("verified") >= 0 && l.indexOf("unverified") < 0;
                         online = ok;
@@ -195,7 +215,7 @@ public class AprsUploader {
                         if (listener != null) {
                             listener.onState(ok, ok ? "已登录（verified）" : "已登录（unverified，check passcode）");
                         }
-                        if (ok) startTx();
+                        if (ok) startTx(myGen);
                     } else if (l.startsWith("# aprsc")) {
                         // 服务器定时问候，不写日志，免得把有用信息挤掉
                     } else if (l.startsWith("#")) {
@@ -203,12 +223,12 @@ public class AprsUploader {
                     }
                 }
             } catch (Exception e) {
-                if (running) log("× 连接异常：" + e.getMessage());
+                if (running && myGen == gen) log("× 连接异常：" + e.getMessage());
             }
             online = false;
-            if (listener != null && running) listener.onState(false, "连接断开");
+            if (listener != null && running && myGen == gen) listener.onState(false, "连接断开");
             closeQuietly();
-            if (!running) break;
+            if (!running || myGen != gen) break;
             log("  15 秒后重连…");
             try {
                 Thread.sleep(15000);
@@ -217,15 +237,16 @@ public class AprsUploader {
         }
     }
 
-    private void startTx() {
-        if (txThread != null) return;
-        txThread = new Thread(new Runnable() {
+    private void startTx(final int myGen) {
+        if (txAlive) return;
+        txAlive = true;
+        Thread t = new Thread(new Runnable() {
             public void run() {
                 try {
                     Thread.sleep(3000);
                 } catch (InterruptedException ignored) {
                 }
-                while (running) {
+                while (running && myGen == gen) {
                     long iv = Math.max(1, intervalMin) * 60000L;
                     if (out != null && (lastPosAt == 0 || System.currentTimeMillis() - lastPosAt > iv)) {
                         send(positionPacket());
@@ -237,10 +258,11 @@ public class AprsUploader {
                     } catch (InterruptedException ignored) {
                     }
                 }
-                txThread = null;
+                txAlive = false;
             }
         }, "aprs-tx");
-        txThread.start();
+        txThread = t;
+        t.start();
     }
 
     private synchronized boolean send(String line) {

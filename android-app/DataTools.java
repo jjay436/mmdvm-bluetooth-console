@@ -76,7 +76,7 @@ public final class DataTools {
                     first = false;
                     if (line.startsWith("RADIO_ID")) continue;
                 }
-                String[] q = line.split(",");
+                String[] q = splitCsv(line);
                 if (q.length < 2 || q[0].length() == 0 || q[1].length() == 0) continue;
                 w.write(q[0]);
                 w.write(',');
@@ -182,15 +182,47 @@ public final class DataTools {
                 idx = lines.size() - 1;
             }
             if (!wroteAddr) lines.add(idx + 1, "Address=" + e.host);
-            if (!wrotePort) lines.add(idx + 1, "Port=" + e.port);
+            if (!wrotePort) lines.add(idx + 2, "Port=" + e.port);
         }
 
         StringBuilder sb = new StringBuilder();
         for (String s : lines) sb.append(s).append('\n');
-        FileOutputStream out = new FileOutputStream(ini);
-        out.write(sb.toString().getBytes("UTF-8"));
-        out.close();
+        // 先写临时文件再替换：写到一半被杀进程，原 ini 还是完好的
+        File tmp = new File(ini.getParentFile(), ini.getName() + ".tmp");
+        FileOutputStream out = new FileOutputStream(tmp);
+        try {
+            out.write(sb.toString().getBytes("UTF-8"));
+            out.getFD().sync();
+        } finally {
+            out.close();
+        }
+        if (!tmp.renameTo(ini)) {
+            if (ini.exists() && !ini.delete()) throw new Exception("旧配置删不掉");
+            if (!tmp.renameTo(ini)) throw new Exception("保存配置失败");
+        }
         return e.host + ":" + e.port;
+    }
+
+    /** 带引号感知的 CSV 拆分：名字里含逗号（"SMITH, JOHN"）时不会把列拆错 */
+    static String[] splitCsv(String line) {
+        List<String> out = new ArrayList<String>();
+        StringBuilder sb = new StringBuilder();
+        boolean quote = false;
+        for (int i = 0; i < line.length(); i++) {
+            char ch = line.charAt(i);
+            if (quote) {
+                if (ch == '"') {
+                    if (i + 1 < line.length() && line.charAt(i + 1) == '"') { sb.append('"'); i++; }
+                    else quote = false;
+                } else sb.append(ch);
+            } else {
+                if (ch == '"') quote = true;
+                else if (ch == ',') { out.add(sb.toString()); sb.setLength(0); }
+                else sb.append(ch);
+            }
+        }
+        out.add(sb.toString());
+        return out.toArray(new String[out.size()]);
     }
 
     private static List<String> readLines(File f) throws Exception {
