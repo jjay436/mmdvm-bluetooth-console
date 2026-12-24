@@ -53,6 +53,7 @@ import java.util.Set;
 public class MainActivity extends Activity implements HostCore.Sink {
 
     private static final int REQ_BT = 1001;
+    private static final int REQ_NOTIF = 1002;
 
     private TextView tvStatus;
     private boolean repairHintShown = false;
@@ -174,6 +175,8 @@ public class MainActivity extends Activity implements HostCore.Sink {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         setContentView(buildUi());
+        // API 33+ 通知是运行时权限：不申请的话前台服务通知根本不显示
+        requestNotifPermission();
 
         HostCore.addSink(this);
         String h = HostCore.history();
@@ -898,7 +901,12 @@ public class MainActivity extends Activity implements HostCore.Sink {
         return sp > 0 ? t.substring(0, sp) : t;
     }
 
-    /** Talker Alias 分片到达时（Received 3/13 char）不算收全 */
+    /**
+     * Talker Alias 分片到达时判断是否收全。
+     * 源码格式（DMRTA.cpp）：DMR Talker Alias (Data Format %u, Received %u/%u char): '%s'
+     * 注意 '%s' 里面就是别名文本，文本本身可能含 " char" 或斜杠，
+     * 所以只能在 "Received " 之后、" char)" 之前取两组数字，不能搜整行末尾。
+     */
     private boolean aliasComplete(String line) {
         int ri = line.indexOf("Received ");
         if (ri < 0) return true;
@@ -906,9 +914,14 @@ public class MainActivity extends Activity implements HostCore.Sink {
         int ch = line.indexOf(" char", ri);
         if (slash < 0 || ch < 0 || ch < slash) return true;
         try {
-            int a = Integer.parseInt(line.substring(ri + 9, slash).trim());
-            int b = Integer.parseInt(line.substring(slash + 1, ch).trim());
-            return a >= b;
+            String a = line.substring(ri + 9, slash).trim();
+            String b = line.substring(slash + 1, ch).trim();
+            // 两组都必须是纯数字，否则说明切到的不是计数字段
+            for (int i = 0; i < a.length(); i++)
+                if (!Character.isDigit(a.charAt(i))) return true;
+            for (int i = 0; i < b.length(); i++)
+                if (!Character.isDigit(b.charAt(i))) return true;
+            return Integer.parseInt(a) >= Integer.parseInt(b);
         } catch (Throwable t) {
             return true;
         }
@@ -1068,6 +1081,17 @@ public class MainActivity extends Activity implements HostCore.Sink {
         }
     }
 
+    /** API 33+ 的通知权限；用户拒绝不影响主机运行，只是看不到前台服务通知 */
+    private void requestNotifPermission() {
+        if (Build.VERSION.SDK_INT < 33) return;
+        try {
+            if (checkSelfPermission("android.permission.POST_NOTIFICATIONS")
+                    != PackageManager.PERMISSION_GRANTED) {
+                requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"}, REQ_NOTIF);
+            }
+        } catch (Throwable ignored) { }
+    }
+
     @Override
     public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
@@ -1123,7 +1147,7 @@ public class MainActivity extends Activity implements HostCore.Sink {
             List<UsbDevice> list = UsbCdc.candidates(this);
             if (list.isEmpty()) { deviceAdapter.add("（没找到 USB 串口设备，插上 OTG 再刷新）"); return; }
             for (UsbDevice d : list) {
-                deviceAdapter.add(d.getProductName() + "  " + d.getDeviceName());
+                deviceAdapter.add(UsbCdc.describe(d));
                 deviceKeys.add(d.getDeviceName());
             }
         } else {
@@ -1750,7 +1774,24 @@ public class MainActivity extends Activity implements HostCore.Sink {
 
     private void ensureIni() {
         File f = iniFile();
-        if (f.exists()) return;
+        if (f.exists()) {
+            // v1.24：老用户的 ini 里 DisplayLevel=1，等于把 Debug 级日志也全打到 stdout 管道里。
+            // 注意这不是「收不到 Talker Alias / GPS position」的根因：Log.cpp 的判定是
+            // level >= DisplayLevel，level 1 时 LogMessage 本来就在 stdout 上；
+            // 1 → 2 只是关掉 Debug、少刷屏。这里做一次性迁移。
+            try {
+                java.util.List<String> ls = readIniLines();
+                if (upgradeDisplayLevel(ls)) {
+                    StringBuilder sb = new StringBuilder();
+                    for (String s : ls) sb.append(s).append('\n');
+                    java.io.FileOutputStream fo = new java.io.FileOutputStream(f);
+                    fo.write(sb.toString().getBytes("UTF-8"));
+                    fo.close();
+                    appendLog("配置：DisplayLevel 1 → 2（关掉 Debug 级日志刷屏；Talker Alias / GPS 位置是 Message 级，不受影响）");
+                }
+            } catch (Throwable ignored) { }
+            return;
+        }
         try {
             InputStream in = getAssets().open("MMDVM.ini");
             FileOutputStream out = new FileOutputStream(f);
@@ -1760,6 +1801,29 @@ public class MainActivity extends Activity implements HostCore.Sink {
             out.close();
             in.close();
         } catch (Exception ignored) { }
+    }
+
+    /** [Log] 段的 DisplayLevel < 2 时改成 2；返回是否改动 */
+    private boolean upgradeDisplayLevel(java.util.List<String> lines) {
+        boolean inLog = false;
+        for (int i = 0; i < lines.size(); i++) {
+            String t = lines.get(i).trim();
+            if (t.startsWith("[")) {
+                inLog = t.equalsIgnoreCase("[Log]");
+                continue;
+            }
+            if (!inLog) continue;
+            int eq = t.indexOf('=');
+            if (eq <= 0) continue;
+            if (!t.substring(0, eq).trim().equalsIgnoreCase("DisplayLevel")) continue;
+            String v = t.substring(eq + 1).trim();
+            int n;
+            try { n = Integer.parseInt(v); } catch (Throwable x) { return false; }
+            if (n >= 2 || n == 0) return false;   // 0=不输出，属于用户明确选择
+            lines.set(i, "DisplayLevel=2");
+            return true;
+        }
+        return false;
     }
 
     // ---------- 基本设置（小白用，不用碰 ini） ----------
@@ -1929,6 +1993,14 @@ public class MainActivity extends Activity implements HostCore.Sink {
                             }
                         }
                     });
+                }
+
+                /** GPS 模式：每个位置包发送前调用，重新读系统定位，而不是用启动时冻结的坐标 */
+                public double[] locate() {
+                    if (!gpsFix()) return null;
+                    // 超过 30 分钟的旧定位当作废，宁可退回固定坐标也不上报一个早就过期的点
+                    if (System.currentTimeMillis() - gpsAt > 30 * 60 * 1000L) return null;
+                    return new double[]{gpsLat, gpsLon};
                 }
             });
         }

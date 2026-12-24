@@ -1,0 +1,74 @@
+v1.24（2026-12-24）打包说明
+============================
+
+这个压缩包里是 v1.24 的**全部源码与构建脚本**，可以直接覆盖你本地的仓库后再编译。
+本包是 v1.24 的修正版：修掉了初版 APRS 位置包多一个 '/'、前台服务类型兜底必然失败、
+USB 控制请求发错接口这三处，把「DisplayLevel 是根因」的说法改成「降噪」，
+并补上 PC 面板漏改的 `Ver.Cur`（否则面板自更新会一直认为自己在 1.23）。
+版本号统一为 1.24 / versionCode 24。
+仓库里原有的历史发布产物（旧版 full.zip、旧版 APK、MMDVMPanel.exe）仍然按原样保留，
+方便对照，但不要把它们当成本次产物。
+
+目录
+----
+panel/        Windows 控制台源码 Panel.cs、MMDVM.ini.template、build.ps1
+bin/          MMDVMHost.exe（20200630 编译产物）
+source/       MMDVMHost 源码（GPLv2）
+android-app/  安卓端源码、jni/ptymux.c、assets/MMDVM.ini、build.ps1，以及历史 APK
+MMDVM.ini.example
+docs/
+README.md / CHANGES.md / LICENSE
+
+v1.24 改了什么（详见 CHANGES.md 顶部）
+--------------------------------------
+P0  APRS 位置包格式：初版在坐标前面多补了一个 '/'，纬度字段整体错位一格，
+    所有 APRS 解码器都会丢弃这个包（已修，与 PC 面板同一格式）
+P0  Android 14+ 前台服务类型
+    - AndroidManifest: targetSdk 28 → 34, versionCode 24
+    - HostService: foregroundServiceType="connectedDevice|dataSync"
+      + startForeground 按「最全 → 只 dataSync → 只 connectedDevice」逐个试，
+        connectedDevice 有前置条件（要已有蓝牙/USB 授权），「未接硬件」模式只能落在 dataSync
+    - Manifest 补 POST_NOTIFICATIONS：API 33+ 不授权就没有前台服务通知，也点不到通知栏「停止」
+P1  APRS 状态包节流（60 分钟心跳）、停止时发 >offline（只是改状态文本，不等于立刻下线）、
+    手机端连固定坐标都没填时跳过位置包、PC 端 GPS 掉线退回用户填的坐标而不是最后一个 GPS 点
+P1  pty 主设备真正设成非阻塞；stop() 先置 fd=-1 再关；EAGAIN 改成退避（有流量 2ms、空转 15ms）
+P2  USB CDC：控制请求（SET_LINE_CODING / SET_CONTROL_LINE_STATE）改发通信控制接口 0x02，
+    原来发到数据接口 0x0A 上多数桥片直接 STALL，DTR 其实没拉起来；失败原因写日志
+P3  build.ps1 版本号集中 + 自动生成 BuildConfig.java（写文件无 BOM）
+P3  PC 面板 Ver.Cur 1.23 → 1.24（自更新比对版本用，漏改会导致永远提示有新版本）
+降噪（不是根因）三份 ini 的 DisplayLevel 1 → 2，手机端 ensureIni() 一次性迁移。
+    这只是把 Debug 级日志关掉少刷屏；Log.cpp 的判定是 level >= DisplayLevel，
+    level 1 时 Talker Alias / GPS position 本来就在 stdout 上
+
+你需要做的三步
+--------------
+1) PC 面板
+   cd panel
+   .\build.ps1
+   产出 panel\MMDVMPanel.exe（AppVersion 1.24）
+
+2) 手机端
+   cd android-app
+   .\build.ps1
+   产出 android-app\MMDVM手机主机.apk（versionCode 24 / versionName 1.24）
+   注意：build.ps1 里的 SDK/NDK/JDK 路径是硬编码的，按你机器的实际路径改一下。
+
+3) 真机复测（本次改动没有在设备上验证）
+   - Android 14 / 15 上点「启动主机」，看前台服务是否被类型限制拒绝；
+     「未接硬件」模式也要试一次，它应该落在 dataSync 上而不是直接停服
+   - OTG USB 模式：日志里应出现「USB 串口已打开（115200 8N1）：… (VID:PID)」，
+     若后面跟着「线路参数设置未全部成功」就说明控制请求还是没被设备接受，
+     把该板子的接口描述符（控制接口在第几个、class 是不是 0x02）发出来再看
+   - APRS：位置包在 aprs.fi 上必须解出正确的经纬度（初版多一个 '/' 会整包作废）
+   - Talker Alias / GPS position 打不打与 DisplayLevel 无关（level 1、2 都会打）。
+     如果仍然一条都没有，别再调日志级别，直接在真机上查 stdout 管道与呼号/密码配置
+
+补丁形式
+--------
+如果你只想把改动 apply 到已有仓库，用单独的 diff 文件：
+mmdvm-bt-v1.24.patch（git apply -p1，基线是 v1.23 提交）
+
+已知限制
+--------
+- APRS 仍只有上传，没有接收（igate）：host 端没有 AX.25/APRS 解析器
+- 旧版 full.zip 与旧 APK 留在仓库里，v1.24 的 update-manifest.json 随 Release 一起发

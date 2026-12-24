@@ -133,7 +133,10 @@ public final class HostCore {
                         UsbDevice d = UsbCdc.findByName(ctx, usbName);
                         if (d == null) throw new Exception("找不到 USB 设备 " + usbName);
                         usb = UsbCdc.open(ctx, d, 115200);
-                        log("USB 串口已打开（115200 8N1）");
+                        log("USB 串口已打开（115200 8N1）：" + UsbCdc.describe(d));
+                        if (usb.lastError().length() > 0)
+                            log("  注意：线路参数设置未全部成功（" + usb.lastError()
+                                    + "），如果板子没反应，先检查 OTG 线和板子的 USB 模式");
                     } else {
                         log("未接硬件：Host 会启动，但射频侧不会有数据");
                     }
@@ -149,6 +152,9 @@ public final class HostCore {
                     }
                     ptyFd = fd;
                     if (ptyFd < 0) throw new Exception("创建虚拟串口失败：" + PtyMux.lastError());
+                    // 主设备必须设成非阻塞：readMaster 是阻塞 read()，stop() 时关 fd 也唤不醒
+                    // 已经卡在 read 里的桥接线程，join 会白等 1.2 秒、下一轮启动就可能叠出第二条连接
+                    PtyMux.setNonBlocking(ptyFd, true);
                     String slave = PtyMux.slaveName();
                     log("虚拟串口 = " + slave);
 
@@ -213,14 +219,19 @@ public final class HostCore {
         try { if (proc != null) proc.destroy(); } catch (Throwable ignored) { }
         proc = null;
 
-        // 关掉 pty 和链路，让阻塞中的读写线程退出
-        try { PtyMux.closeMaster(); } catch (Throwable ignored) { }
-        ptyFd = -1;
+        // 顺序很重要：先把 fd 置 -1 再关，避免桥接线程拿到一个已经被复用/关闭的 fd 编号，
+        // 读到别的设备或抛 EBADF 后一直重试
         closeLink();
+        // 先把 fd 置 -1 再关：桥接线程每轮都从 ptyFd 重新取，
+        // 置 -1 之后它们读到非法 fd 立即返回 -1 退出，不会再用到关闭后可能被复用的编号
+        ptyFd = -1;
+        try { PtyMux.closeMaster(); } catch (Throwable ignored) { }
 
         joinQuietly(tUp);
         joinQuietly(tDown);
         joinQuietly(tLog);
+        // join 超时（线程卡在 JNI 里）不能再让它跑第二轮：桥接线程都看 stopping 标志
+        tUp = null; tDown = null; tLog = null;
 
         status("已停止", false);
         log("已停止");
@@ -534,9 +545,14 @@ public final class HostCore {
                         }
                         int off = 0;
                         while (off < n && !stopping) {
-                            int w = PtyMux.writeMaster(ptyFd, buf, off, n - off);
+                            int fd = ptyFd;
+                            if (fd < 0) break;   // stop() 已经把主设备关了
+                            int w = PtyMux.writeMaster(fd, buf, off, n - off);
                             if (w > 0) off += w;
-                            else if (w == -2) continue;
+                            else if (w == -2) {
+                                // 非阻塞 fd 写满（对端没读）时不能死循环空转，让出 1ms
+                                Thread.sleep(1);
+                            }
                             else break;
                         }
                     }
@@ -553,16 +569,24 @@ public final class HostCore {
                             android.os.Process.THREAD_PRIORITY_URGENT_AUDIO);
                 } catch (Throwable ignored) { }
                 byte[] buf = new byte[4096];
+                int idle = 0;
                 try {
                     while (!stopping) {
-                        int n = PtyMux.readMaster(ptyFd, buf);
+                        int fd = ptyFd;
+                        if (fd < 0) break;   // stop() 已经把主设备关了
+                        int n = PtyMux.readMaster(fd, buf);
                         if (n > 0) {
+                            idle = 0;
                             if (usb != null) usb.write(buf, n);
                             else if (linkOut != null) { linkOut.write(buf, 0, n); linkOut.flush(); }
                         } else if (n == 0) {
+                            idle = 0;
                             Thread.sleep(50);
                         } else if (n == -2) {
-                            Thread.sleep(20);
+                            // 非阻塞 fd 没数据（EAGAIN）。有流量时 2ms 一轮（4.8kbps 语音远够），
+                            // 连续空转就退到 15ms，免得 URGENT_AUDIO 线程 200 次/秒常驻唤醒
+                            if (idle < 3) { idle++; Thread.sleep(2); }
+                            else Thread.sleep(15);
                         } else {
                             break;
                         }

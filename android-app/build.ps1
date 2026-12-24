@@ -10,6 +10,10 @@ $jar    = Join-Path $sdk "platforms\android-34\android.jar"
 $jdk    = "C:\Program Files\Microsoft\jdk-17.0.21.103-hotspot"
 $srcdir = "C:\Users\jjay1\Desktop\MMDVM-版本分离\修改版-蓝牙+面板\source\MMDVM-Host-20200630"
 
+# 版本号只在这里改：manifest / aapt2 / BuildConfig 三处都从这里取
+$VERSION_CODE = 24
+$VERSION_NAME = "1.24"
+
 $toolchain = Join-Path $ndk "toolchains\llvm\prebuilt\windows-x86_64"
 $tcbin     = Join-Path $toolchain "bin"
 $sysroot   = Join-Path $toolchain "sysroot"
@@ -59,13 +63,28 @@ if (Test-Path $baseApk) { Remove-Item $baseApk -Force }
 & (Join-Path $bt "aapt2.exe") link -o $baseApk -I $jar `
     --manifest (Join-Path $root "AndroidManifest.xml") `
     -A (Join-Path $root "assets") `
-    --min-sdk-version 24 --target-sdk-version 28 `
-    --version-code 23 --version-name "1.23"
+    --min-sdk-version 24 --target-sdk-version 34 `
+    --version-code $VERSION_CODE --version-name $VERSION_NAME
 if ($LASTEXITCODE -ne 0) { throw "aapt2 link 失败" }
 
 # ---------- 4. Java 编译 ----------
 Write-Host "[4/5] 编译 Java 与 dex"
+# BuildConfig：AprsUploader 的登录串读 VERSION_NAME，避免版本号又散落一处
+$bcDir = Join-Path $root "gen\com\bd7msl\mmdvmphone"
+New-Item -ItemType Directory -Force -Path $bcDir | Out-Null
+$bcSrc = @"
+package com.bd7msl.mmdvmphone;
+public final class BuildConfig {
+    public static final int VERSION_CODE = $VERSION_CODE;
+    public static final String VERSION_NAME = "$VERSION_NAME";
+}
+"@
+# 必须无 BOM：Windows PowerShell 5.1 的 -Encoding UTF8 会写 UTF-8 BOM，
+# javac -encoding UTF-8 见到 BOM 直接报 illegal character '\ufeff'
+[IO.File]::WriteAllText((Join-Path $bcDir "BuildConfig.java"), $bcSrc,
+    (New-Object System.Text.UTF8Encoding($false)))
 $javas = Get-ChildItem (Join-Path $root "src") -Recurse -Filter *.java | ForEach-Object { $_.FullName }
+$javas += (Join-Path $bcDir "BuildConfig.java")
 & (Join-Path $jdk "bin\javac.exe") -encoding UTF-8 -source 8 -target 8 -nowarn `
     -classpath $jar -d $objdir @javas
 if ($LASTEXITCODE -ne 0) { throw "javac 失败" }

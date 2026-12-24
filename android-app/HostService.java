@@ -7,6 +7,7 @@ import android.app.PendingIntent;
 import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.ServiceInfo;
 import android.net.wifi.WifiManager;
 import android.os.Build;
 import android.os.IBinder;
@@ -23,6 +24,11 @@ public class HostService extends Service implements HostCore.Sink {
 
     private static final String CHANNEL_ID = "mmdvm_host";
     private static final int NOTI_ID = 2001;
+
+    /** 桥接需要的服务类型：蓝牙/USB 是外设链路，同时有持续的 DMR 网络收发 */
+    static final int FG_TYPES =
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
+          | ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC;
 
     private NotificationManager nm;
     private PowerManager.WakeLock wakeLock;
@@ -42,8 +48,12 @@ public class HostService extends Service implements HostCore.Sink {
             if (wifiLock == null) {
                 WifiManager wm = (WifiManager) getApplicationContext()
                         .getSystemService(Context.WIFI_SERVICE);
-                int mode = (Build.VERSION.SDK_INT >= 29)
-                        ? WifiManager.WIFI_MODE_FULL_HIGH_PERF : WifiManager.WIFI_MODE_FULL;
+                // WIFI_MODE_FULL_HIGH_PERF 其实只写到 WifiLock 的 legacy 字段里，
+                // 真正避免省电策略降频的是 WIFI_MODE_FULL_LOW_LATENCY（API 29+）。
+                // 只用 HIGH_PERF 在部分机型上会退化成普通锁，锁屏后 Wi-Fi 停顿 → 丢帧。
+                int mode;
+                if (Build.VERSION.SDK_INT >= 29) mode = WifiManager.WIFI_MODE_FULL_LOW_LATENCY;
+                else mode = WifiManager.WIFI_MODE_FULL_HIGH_PERF;
                 wifiLock = wm.createWifiLock(mode, "mmdvm:wifi");
                 wifiLock.setReferenceCounted(false);
             }
@@ -84,7 +94,43 @@ public class HostService extends Service implements HostCore.Sink {
             return START_NOT_STICKY;
         }
 
-        startForeground(NOTI_ID, buildNotification("正在启动…", false));
+        // Android 14（API 34）起必须带服务类型启动，否则抛
+        // MissingForegroundServiceTypeException；targetSdk 已提到 34，这条是硬要求。
+        // API 29~33 带类型也可以（只是被忽略），API 28 及以下没有这个重载。
+        Notification n = buildNotification("正在启动…", false);
+        if (Build.VERSION.SDK_INT < 29) {
+            startForeground(NOTI_ID, n);
+        } else {
+            // API 34 起 startForeground 会逐个校验类型的前置条件：connectedDevice 要求
+            // 已经有蓝牙/USB 授权（用户在「未接硬件」模式下点启动就没有），dataSync 没有这个前置。
+            // 所以按「最全 → 只 dataSync → 只 connectedDevice」逐个试，任一成功即可，
+            // 全失败才停服，别让界面停在「正在启动」。
+            int[] types = new int[]{
+                    FG_TYPES,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE};
+            Throwable last = null;
+            boolean ok = false;
+            for (int i = 0; i < types.length; i++) {
+                try {
+                    startForeground(NOTI_ID, n, types[i]);
+                    ok = true;
+                    break;
+                } catch (Throwable t) {
+                    last = t;
+                }
+            }
+            if (!ok) {
+                HostCore.log("前台服务启动失败："
+                        + (last == null ? "未知" : last.getClass().getSimpleName() + " " + last.getMessage())
+                        + "（机型的 FOREGROUND_SERVICE 类型全被拒）");
+                HostCore.stop();
+                releaseLocks();
+                stopSelf();
+                return START_NOT_STICKY;
+            }
+        }
+
         acquireLocks();
 
         String mode = intent.getStringExtra(EXTRA_MODE);

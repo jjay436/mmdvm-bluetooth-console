@@ -1,3 +1,80 @@
+## v1.24（2026-12-24）
+
+第二轮代码审查。相对 v1.23 是补强 + 修错，版本号沿用 1.24（versionCode 24、versionName 1.24）。
+
+### 致命：Android 14+ 起不来
+
+- `targetSdk 28 → 34`。API 34 起 targetSdk≥34 的应用必须给前台服务声明类型，
+  并在 `startForeground()` 时传进来，否则抛 `MissingForegroundServiceTypeException`
+- `HostService` 带类型启动，按「connectedDevice|dataSync → 只 dataSync → 只 connectedDevice」
+  逐个试。`connectedDevice` 有前置条件（已经有蓝牙/USB 授权），用户在「未接硬件」模式下
+  点启动就满足不了；初版只回退到 connectedDevice，等于必然再失败 → 服务直接被停
+- Manifest 补 `FOREGROUND_SERVICE_CONNECTED_DEVICE` / `FOREGROUND_SERVICE_DATA_SYNC` /
+  `POST_NOTIFICATIONS`；API 33+ 不申请通知权限，前台服务通知不显示，通知栏里也点不到「停止」
+- 老蓝牙权限加 `maxSdkVersion=30`
+- Wi-Fi 锁改用 `WIFI_MODE_FULL_LOW_LATENCY`（API 29+），`HIGH_PERF` 在部分机型上
+  不防省电降频，锁屏后 Wi-Fi 停顿会丢话
+
+### APRS
+
+- **位置包格式修正**：`coords()` 的格式串里已经带了符号表字符（第 8 位的 `/`），
+  初版又在前面补了一个，`!/2218.00N/11406.00E&` 会让纬度字段整体错位一格，
+  所有 APRS 解码器都会丢弃这个包。现在与 PC 面板同一格式：`!DDMM.mmN/DDDMM.mmE&<comment>`
+- 状态包不再跟着每个位置包重复发：登录后发一次，之后按 `StatusIntervalMin`（默认 60 分钟）心跳。
+  原来 10 分钟一条 `>...online`，APRS-IS 对同类报文有节流
+- 停止时补发一条 `>offline`（PC 与手机都加了）。注意这只是把台站的状态文本改成 offline，
+  APRS-IS / aprs.fi 的「在线」是按 last heard 时间算的，不会因此立刻下线
+- 「位置来源 = 系统定位（GPS）」真正每包现取（PC `NextPosition()` / 手机 `Listener.locate()`），
+  超过 30 分钟的旧定位当作废；手机端固定坐标也没填（0,0）时跳过位置包，
+  不再往几内亚湾冒一个台站
+- PC 端 `NextPosition()` 不再把 GPS 值写回 `Lat`/`Lon`，GPS 掉线时退回的是用户填的固定坐标，
+  不是最后一次 GPS 点
+
+### 日志级别（属于降噪，不是根因）
+
+- `[Log] DisplayLevel` 1 → 2（模板、手机 assets、PC 模板），`ensureIni()` 对老配置做一次性迁移，
+  `DisplayLevel=0`（用户明确关掉）和 ≥3 不动
+- **这一项不是「手机端收不到 Talker Alias / GPS 位置」的根因**：`Log.cpp` 的判定是
+  `level >= m_displayLevel`，`DisplayLevel=1` 会把 level 1~6 全打到 stdout，
+  `LogMessage`（`DMR Talker Alias ...`、`GPS position [...]`）本来就在里面；改成 2
+  只是把 `LogDebug`（例如 `lost audio ... filling in`）关掉，减少 stdout 管道刷屏。
+  这两条行收不到的真实原因仍需在设备上另查
+- Talker Alias 收全判定收紧：只在 `Received ` 到 ` char` 之间取两组数字并校验纯数字，
+  别名文本本身含 `char` / `/` 时不再切错
+
+### 桥接
+
+- pty 主设备真正设成非阻塞（`PtyMux.setNonBlocking` 之前只有定义、从没调用）。
+  原来 `readMaster` 阻塞在 `read()` 里，`stop()` 关 fd 也唤不醒它，join 白等，
+  下一轮启动就可能叠出第二条连接
+- 空闲轮询改成退避：有流量 2ms，连续空转 15ms，不再 200 次/秒定点唤醒
+- 桥接线程每轮从 `ptyFd` 重新取 fd，`stop()` 先置 -1 再关，避免用到已关闭并被复用的 fd 编号
+- `stop()` 里 join 完把线程引用置空，超时的旧线程不会在下一轮被误用
+
+### USB
+
+- 候选设备按 CDC 接口类（0x02/0x0A）或已知 USB-串口 VID 过滤。原来只看「有没有批量端点」，
+  U 盘、鼠标都会被列成串口
+- **线路参数发给了正确的接口**：`SET_LINE_CODING` / `SET_CONTROL_LINE_STATE` 规范上要发往
+  CDC 通信控制接口（class 0x02），初版发到了数据接口（0x0A），多数桥片直接 STALL ——
+  这也是「拉 DTR」实际没生效的原因。现在单独 claim 控制接口，控制请求走它的 id
+- `claimInterface` / `set_line_coding` 的失败原因写进日志，不再静默
+- 设备显示名带 VID:PID
+
+### 构建
+
+- `build.ps1` 版本号集中到 `$VERSION_CODE/$VERSION_NAME`，自动生成 `BuildConfig.java`
+  （手机端登录串读 `VERSION_NAME`）；写文件改成无 BOM，避免 PowerShell 5.1 下 javac 报
+  `illegal character '\ufeff'`
+
+版本：PC 1.24 / APK versionCode 24、versionName 1.24。
+
+已知限制（本轮未验）：
+- OTG USB 模式仍只在代码层改动，未在真机复测；新 claim 的控制接口要按板子上报的接口
+  描述符复核一次
+- APRS 仍只有上传，没有接收（igate）——host 端没有 AX.25/APRS 解析器
+- 手机端收不到 Talker Alias / GPS position 的真因未定位（见「日志级别」一节）
+
 ## v1.23（2026-12-07）
 
 全量代码审查，修掉 19 处问题。没有新功能，只修错和打磨。

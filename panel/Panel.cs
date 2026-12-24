@@ -18,7 +18,7 @@ namespace MmDvmPanel
     // 版本号只在这里出现一次，界面、更新检查、APRS 登录串统一引用
     static class Ver
     {
-        public const string Cur = "1.23";
+        public const string Cur = "1.24";
     }
 
     static class Theme
@@ -799,7 +799,7 @@ namespace MmDvmPanel
             y += 36;
 
             _cboAprsSrc = AddComboAt(card, C1, y, "位置来源", 200);
-            _cboAprsSrc.Items.AddRange(new object[] { "固定坐标", "系统定位（GPS）" });
+            _cboAprsSrc.Items.AddRange(new object[] { "固定坐标", "系统定位（GPS，每次发送前刷新）" });
             _cboAprsSrc.SelectedIndex = 0;
             y += 40;
 
@@ -988,6 +988,8 @@ namespace MmDvmPanel
             int m;
             c.IntervalMin = int.TryParse(_txtAprsMin.Text.Trim(), out m) && m > 0 ? m : 10;
             c.UseGps = _cboAprsSrc.SelectedIndex == 1;
+            int si;
+            c.StatusIntervalMin = int.TryParse(_ini.Get("APRS", "StatusInterval"), out si) && si > 0 ? si : 60;
             c.SendQso = _chkAprsQso.Checked;
             return c;
         }
@@ -1007,11 +1009,13 @@ namespace MmDvmPanel
                 if (WinGps.TryGet(out la, out lo))
                 {
                     c.Lat = la; c.Lon = lo;
-                    AprsLog("已取到系统定位：" + la.ToString("0.0000") + ", " + lo.ToString("0.0000"));
+                    AprsLog("已取到系统定位：" + la.ToString("0.0000") + ", " + lo.ToString("0.0000")
+                        + "（每次发位置包前会自动刷新）");
                 }
                 else
                 {
-                    AprsLog("系统定位不可用或未授权，本次先按固定坐标 " + c.Lat.ToString("0.0000") + ", " + c.Lon.ToString("0.0000") + " 发送");
+                    AprsLog("系统定位暂时不可用，先把固定坐标 " + c.Lat.ToString("0.0000")
+                            + ", " + c.Lon.ToString("0.0000") + " 作为初值，取到定位后自动切换");
                 }
             }
             _aprs.Start();
@@ -3382,9 +3386,12 @@ namespace MmDvmPanel
         public string Comment = "MMDVM DMR";
         public string Freq = "";
         public int IntervalMin = 10;
+        /// <summary>状态包（>...online）心跳间隔，分钟，最小 60</summary>
+        public int StatusIntervalMin = 60;
         public bool UseGps;
         public bool SendQso = true;
         DateTime _lastQso = DateTime.MinValue;
+        double _lastGpsLa, _lastGpsLo;
         string _lastQsoCall = "";
         public Action<string> Log = delegate { };
         public Action<bool, string> State = delegate { };
@@ -3425,13 +3432,15 @@ namespace MmDvmPanel
             return h & 0x7fff;
         }
 
-        string Coords()
+        string Coords() { return Coords(Lat, Lon); }
+
+        string Coords(double latIn, double lonIn)
         {
-            double la = Math.Abs(Lat), lo = Math.Abs(Lon);
+            double la = Math.Abs(latIn), lo = Math.Abs(lonIn);
             int lad = (int)la, lod = (int)lo;
             return string.Format("{0:00}{1:00.00}{2}/{3:000}{4:00.00}{5}",
-                lad, (la - lad) * 60, Lat >= 0 ? 'N' : 'S',
-                lod, (lo - lod) * 60, Lon >= 0 ? 'E' : 'W');
+                lad, (la - lad) * 60, latIn >= 0 ? 'N' : 'S',
+                lod, (lo - lod) * 60, lonIn >= 0 ? 'E' : 'W');
         }
 
         string Tail()
@@ -3444,6 +3453,18 @@ namespace MmDvmPanel
             return sb.ToString();
         }
 
+        /// <summary>
+        /// 用指定坐标发位置包（GPS 模式下每个包现取现用，不再依赖启动时的冻结值）。
+        /// 不能把 la/lo 写回 Lat/Lon：GPS 掉线时「退回固定坐标」要退回用户填的值，
+        /// 而不是最后一次 GPS 点。
+        /// </summary>
+        public string PositionPacket(double la, double lo)
+        {
+            if (la == 0 && lo == 0) return null;
+            return Call + ">APRS,TCPIP*:!" + Coords(la, lo) + "&" + Tail();
+        }
+
+        /// <summary>用当前 Lat/Lon 打包；GPS 的刷新在 NextPosition() 里做</summary>
         public string PositionPacket()
         {
             if (Lat == 0 && Lon == 0) return null;   // 没填坐标就只发状态
@@ -3497,6 +3518,9 @@ namespace MmDvmPanel
         public void Stop()
         {
             TcpClient tcp;
+            // 先发下线状态：否则 APRS-IS 上会一直显示这个台站在线，
+            // 别人看你还停在最后那个坐标上
+            try { SendOffline(); } catch { }
             lock (_sendLock)
             {
                 _run = false;
@@ -3593,18 +3617,68 @@ namespace MmDvmPanel
 
         void SendLoop(int gen, int txGen)
         {
-            Send(PositionPacket());
+            // 状态包只在登录成功后发一次，之后按 StatusIntervalMin 走长周期心跳。
+            // 原来它跟着每个位置包一起发：10 分钟一条 >...online，APRS-IS 对同一台站的
+            // 同类报文有节流，重复发多了会被服务器罚。
+            DateTime lastStatus;
+            Send(NextPosition());
             Send(StatusPacket());
+            lastStatus = DateTime.Now;
             while (_run && gen == _gen && txGen == _txGen)
             {
                 Thread.Sleep(30000);
                 if (!_run || gen != _gen || txGen != _txGen) break;
                 if ((DateTime.Now - _last).TotalMinutes >= Math.Max(1, IntervalMin))
+                    Send(NextPosition());
+                if ((DateTime.Now - lastStatus).TotalMinutes >= Math.Max(60, StatusIntervalMin))
                 {
-                    Send(PositionPacket());
                     Send(StatusPacket());
+                    lastStatus = DateTime.Now;
                 }
             }
+        }
+
+        /// <summary>
+        /// 下一次位置包。GPS 模式下每次重新读系统定位，取不到就退回固定坐标；
+        /// 原来 UseGps 只在 StartAprs 里读一次，跑一小时还是起点坐标。
+        /// </summary>
+        string NextPosition()
+        {
+            if (!UseGps) return PositionPacket();
+            double la, lo;
+            if (WinGps.TryGet(out la, out lo))
+            {
+                if (Math.Abs(la - _lastGpsLa) > 0.0001 || Math.Abs(lo - _lastGpsLo) > 0.0001)
+                {
+                    _lastGpsLa = la; _lastGpsLo = lo;
+                    Log("位置已更新：" + la.ToString("0.0000") + ", " + lo.ToString("0.0000"));
+                }
+                return PositionPacket(la, lo);
+            }
+            if (Lat == 0 && Lon == 0)
+            {
+                Log("系统定位不可用，且没有固定坐标可退，本次不发位置包");
+                return null;
+            }
+            Log("系统定位暂不可用，本次用固定坐标 " + Lat.ToString("0.0000") + ", " + Lon.ToString("0.0000"));
+            return PositionPacket();
+        }
+
+        /// <summary>
+        /// 停止时补一条状态报文。注意 APRS-IS 没有「下线」报文，这条只是把台站的状态文本
+        /// 改成 offline；服务器上的「在线」按 last heard 时间算，会在一段时间后自然过期。
+        /// </summary>
+        public void SendOffline()
+        {
+            try
+            {
+                StreamWriter w;
+                lock (_sendLock) { w = _w; }
+                if (w == null || Call.Length == 0) return;
+                lock (_writeLock) { w.WriteLine(Call + ">APRS,TCPIP*:>offline"); }
+                Log("> " + Call + ">APRS,TCPIP*:>offline");
+            }
+            catch { }
         }
     }
 
