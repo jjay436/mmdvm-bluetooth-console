@@ -221,12 +221,13 @@ public final class HostCore {
                     sessionStartMs = System.currentTimeMillis();
                 } catch (Throwable e) {
                     boolean userStopped = stopping;
-                    log("启动失败：" + e.getClass().getSimpleName() + " " + e.getMessage());
+                    String why = brief(e);
+                    log("启动失败：" + why);
                     status("启动失败", false);
                     cleanup();
                     // 硬件还没连上（板子没开、跑远了、配对掉了）也属于可重试情形，
                     // 用户没点停止就一直往后重试，别让界面停在「启动失败」等人来点
-                    if (!userStopped) scheduleRetry("启动失败：" + e.getMessage());
+                    if (!userStopped) scheduleRetry("启动失败：" + why);
                 } finally {
                     starting = false;
                 }
@@ -276,6 +277,15 @@ public final class HostCore {
         // join 超时（线程卡在 JNI 里）不能再让它跑第二轮：桥接线程都看 stopping 标志
         tUp = null; tDown = null; tLog = null;
         running = false;
+    }
+
+    /** 异常转一行文字：message 为空时只用类型名，别把 "null" 打到界面上 */
+    private static String brief(Throwable e) {
+        if (e == null) return "未知错误";
+        String m = e.getMessage();
+        String cls = e.getClass().getSimpleName();
+        if (m == null || m.trim().length() == 0) return cls;
+        return m.startsWith(cls) ? m : cls + "：" + m;
     }
 
     /**
@@ -413,8 +423,10 @@ public final class HostCore {
             lastOkLabel = label;
             return sock;
         } catch (Exception e) {
-            lastErr = new Exception(label + " → " + e.getMessage());
-            log(label + " 失败：" + e.getMessage());
+            String em = e.getMessage();
+            if (em == null || em.trim().length() == 0) em = e.getClass().getSimpleName();
+            lastErr = new Exception(label + "：" + em);
+            log(label + " 失败：" + em);
             try { if (sock != null) sock.close(); } catch (Throwable ignored) { }
             return null;
         }
