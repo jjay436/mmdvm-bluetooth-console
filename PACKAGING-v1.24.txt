@@ -72,3 +72,21 @@ mmdvm-bt-v1.24.patch（git apply -p1，基线是 v1.23 提交）
 --------
 - APRS 仍只有上传，没有接收（igate）：host 端没有 AX.25/APRS 解析器
 - 旧版 full.zip 与旧 APK 留在仓库里，v1.24 的 update-manifest.json 随 Release 一起发
+
+本轮实际发布（2026-12-24）
+--------------------------
+- 提交：364cd7c（源码修正）、a598d16（编译产物）
+- Release：v1.24，资产 MMDVMPanel.exe / MMDVM.ini / MMDVM-Panel-v1.24-full.zip /
+  MMDVMPhoneHost-v1.24.apk / update-manifest.json
+- 自更新链路已核验：releases/latest/download/update-manifest.json 可取到
+  version=1.24，清单里 MMDVMPanel.exe 的 sha256 = 44559396AE564A3C044020CE2FAB83ACBC32CD35BCB5BE9FDE2CCD18B4720B88，
+  与 Release 上实际文件逐字节一致
+
+签名（重要）
+------------
+原来的 mmdvm-bridge.keystore 不在构建机上，v1.24 的 APK 是用**新生成的密钥**签的：
+  keystore：mmdvm-bridge.keystore（JKS），alias mmdvm，storepass / keypass 均为 mmdvm123
+  —— 现在放在构建机的 work\app\ 下，请立刻复制到 C:\AndroidDev\app\ 并另行备份
+后果：手机已装 v1.23（旧证书 87:1F:8E:D7:…）的必须先卸载才能装 v1.24，App 内配置会丢。
+如果找回原密钥，用 apksigner 重新签同一个 aligned.apk 再替换 Release 里的 APK 即可，
+老用户就能直接覆盖升级；之后每版都必须用同一把钥匙。
