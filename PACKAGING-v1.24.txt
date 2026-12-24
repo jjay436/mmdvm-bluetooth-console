@@ -82,11 +82,13 @@ mmdvm-bt-v1.24.patch（git apply -p1，基线是 v1.23 提交）
   version=1.24，清单里 MMDVMPanel.exe 的 sha256 = 44559396AE564A3C044020CE2FAB83ACBC32CD35BCB5BE9FDE2CCD18B4720B88，
   与 Release 上实际文件逐字节一致
 
-签名（重要）
-------------
-原来的 mmdvm-bridge.keystore 不在构建机上，v1.24 的 APK 是用**新生成的密钥**签的：
-  keystore：mmdvm-bridge.keystore（JKS），alias mmdvm，storepass / keypass 均为 mmdvm123
-  —— 现在放在构建机的 work\app\ 下，请立刻复制到 C:\AndroidDev\app\ 并另行备份
-后果：手机已装 v1.23（旧证书 87:1F:8E:D7:…）的必须先卸载才能装 v1.24，App 内配置会丢。
-如果找回原密钥，用 apksigner 重新签同一个 aligned.apk 再替换 Release 里的 APK 即可，
-老用户就能直接覆盖升级；之后每版都必须用同一把钥匙。
+签名
+----
+APK 沿用 v1.23 的同一把密钥签名，证书 SHA-256 87:1F:8E:D7:49:7E:34:B4:A9:E8:96:41:F9:4E:74:82:11:49:FD:D8:12:3B:8C:AA:A4:06:93:36:F7:A6:A2:84
+（CN=BD7MSL, OU=Ham, O=MMDVM, L=Dongguan, C=CN），所以已装 v1.23 的手机可以直接覆盖升级。
+  keystore：mmdvm-bridge.keystore（JKS），alias mmdvm，storepass / keypass 均为 mmdvm123，
+  按 build.ps1 的约定放在 C:\AndroidDev\app\
+注意：第一轮发布时这把钥匙不在构建机上，曾用一把临时新密钥签过一版；拿到原钥匙后
+已用原钥匙重签同一个 aligned.apk（内容不变，只换签名块）替换掉 Release 里的资产，
+校验值 19F6AEE782C4C96C2F006E96387356952601E0A883324E608A1A1E2DF30FD7BD。
+以后每版都必须用这把钥匙，丢了下一次升级就得让所有用户卸载重装。
