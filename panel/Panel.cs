@@ -81,6 +81,10 @@ namespace MmDvmPanel
         readonly bool _autoStart;
 
         Process _proc;
+        // 断链/崩溃自动重连：用户点过「启动」就一直为 true，点到「停止」才关
+        bool _autoRun;
+        int _retryCount;
+        DateTime _sessionStart = DateTime.MinValue;
         bool _external = false;
 
         // header
@@ -2664,6 +2668,8 @@ namespace MmDvmPanel
             string exe = HostExePath();
             if (!File.Exists(exe)) { Warn("找不到 MMDVMHost.exe，内置副本也没能释放出来：" + exe); return; }
 
+            _autoRun = true;
+            _sessionStart = DateTime.Now;
             var psi = new ProcessStartInfo(exe)
             {
                 WorkingDirectory = _baseDir,
@@ -2683,13 +2689,21 @@ namespace MmDvmPanel
                 _proc.Exited += (s, e) => Post(delegate
                 {
                     _external = false;
-                    SetState("已停止", Theme.Muted);
-                    _btnStartStop.Text = "启动";
-                    _btnStartStop.BackColor = Theme.Green;
                     _dotRx.Tag = false; _dotRx.Invalidate();
                     _dotTx.Tag = false; _dotTx.Invalidate();
                     SetActivity(true, false); SetActivity(false, false);
-                    Info("程序已退出");
+                    if (_autoRun)
+                    {
+                        // 板子掉线、串口被抢、Host 自己崩：都当成可重试，别让面板停在「已停止」等人来点
+                        ScheduleRestart("MMDVMHost 已退出");
+                    }
+                    else
+                    {
+                        SetState("已停止", Theme.Muted);
+                        _btnStartStop.Text = "启动";
+                        _btnStartStop.BackColor = Theme.Green;
+                        Info("程序已退出");
+                    }
                 });
                 _proc.Start();
                 _proc.BeginOutputReadLine();
@@ -2703,11 +2717,16 @@ namespace MmDvmPanel
             catch (Exception ex)
             {
                 Warn("启动失败：" + ex.Message);
+                if (_autoRun) ScheduleRestart("启动失败：" + ex.Message);
             }
         }
 
         void StopHost()
         {
+            // 用户明确点停止：把自动重连一起关掉
+            _autoRun = false;
+            _retryCount = 0;
+            _sessionStart = DateTime.MinValue;
             try
             {
                 if (_proc != null && !_proc.HasExited) { _proc.Kill(); _proc.WaitForExit(3000); }
@@ -2724,6 +2743,37 @@ namespace MmDvmPanel
             _btnStartStop.BackColor = Theme.Green;
             SetActivity(true, false);
             SetActivity(false, false);
+        }
+
+        /// <summary>断链或崩溃后按 5→10→20→40→60 秒退避自动重启；上一轮跑满 2 分钟就重置次数</summary>
+        void ScheduleRestart(string why)
+        {
+            if (_sessionStart != DateTime.MinValue && (DateTime.Now - _sessionStart).TotalMinutes >= 2)
+                _retryCount = 0;
+            _retryCount++;
+            int delay = 5;
+            for (int i = 1; i < _retryCount && delay < 60; i++) delay *= 2;
+            if (delay > 60) delay = 60;
+
+            SetState("断链重连中（第 " + _retryCount + " 次，" + delay + " 秒后）", Theme.Amber);
+            _btnStartStop.Text = "停止";
+            _btnStartStop.BackColor = Theme.Red;
+            Info("自动重连：第 " + _retryCount + " 次，原因=" + why + "，" + delay + " 秒后重启 MMDVMHost（点“停止”可取消）");
+
+            var t = new System.Windows.Forms.Timer { Interval = delay * 1000 };
+            t.Tick += (ss, ee) =>
+            {
+                t.Stop(); t.Dispose();
+                if (!_autoRun)
+                {
+                    SetState("已停止", Theme.Muted);
+                    _btnStartStop.Text = "启动";
+                    _btnStartStop.BackColor = Theme.Green;
+                    return;
+                }
+                StartHost();
+            };
+            t.Start();
         }
 
         void Post(Action a)

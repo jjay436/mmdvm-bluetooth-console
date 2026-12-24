@@ -55,6 +55,18 @@ public final class HostCore {
     private static Thread tLog, tUp, tDown;
     private static File workDir;
 
+    // ---------- 断链 / 崩溃自动重连 ----------
+    /** 用户点过「启动主机」就一直为 true，直到点「停止」（或服务被销毁） */
+    private static volatile boolean autoRetry = false;
+    /** 同一时刻只允许挂一个重连任务，防止桥接线程和日志线程各排一次 */
+    private static volatile boolean retryScheduled = false;
+    private static volatile int retryCount = 0;
+    private static volatile long sessionStartMs = 0;
+    /** 重连要复用同一组启动参数 */
+    private static volatile Context lastCtx;
+    private static volatile String lastMode, lastBt, lastUsb;
+    private static final int RETRY_DELAY_MAX_S = 60;
+
     private HostCore() { }
 
     // ---------- 日志与状态 ----------
@@ -107,6 +119,11 @@ public final class HostCore {
 
     public static boolean isRunning() { return running || starting; }
 
+    /** 启动参数已记住、正在等下一次重连（界面可以据此显示「重连中」） */
+    public static boolean isRetrying() { return autoRetry && retryScheduled; }
+
+    public static int retryCount() { return retryCount; }
+
     public static void start(final Context context, final String mode, final String btAddr, final String usbName) {
         if (running || starting) {
             log("已经在运行了");
@@ -114,6 +131,11 @@ public final class HostCore {
         }
         starting = true;
         stopping = false;
+        autoRetry = true;
+        lastCtx = context.getApplicationContext();
+        lastMode = mode;
+        lastBt = btAddr;
+        lastUsb = usbName;
         final Context ctx = context.getApplicationContext();
 
         Thread t = new Thread(new Runnable() {
@@ -196,10 +218,15 @@ public final class HostCore {
                     startBridge();
 
                     status("运行中", true);
+                    sessionStartMs = System.currentTimeMillis();
                 } catch (Throwable e) {
+                    boolean userStopped = stopping;
                     log("启动失败：" + e.getClass().getSimpleName() + " " + e.getMessage());
                     status("启动失败", false);
                     cleanup();
+                    // 硬件还没连上（板子没开、跑远了、配对掉了）也属于可重试情形，
+                    // 用户没点停止就一直往后重试，别让界面停在「启动失败」等人来点
+                    if (!userStopped) scheduleRetry("启动失败：" + e.getMessage());
                 } finally {
                     starting = false;
                 }
@@ -209,21 +236,37 @@ public final class HostCore {
     }
 
     public static void stop() {
+        // 用户明确点停止：把自动重连一起关掉，否则会在后台无限重试
+        boolean wasRetrying = retryScheduled;
+        autoRetry = false;
+        retryScheduled = false;
+        retryCount = 0;
+        sessionStartMs = 0;
         if (!running && !starting && proc == null) {
+            // 只在「等重连」的间隙点停止时补一句，否则界面会一直停在「断链重连中」
+            if (wasRetrying) {
+                status("已停止", false);
+                log("已停止（已取消自动重连）");
+            }
             return;
         }
         log("正在停止…");
         stopping = true;
         status("正在停止…", false);
+        teardown();
+        status("已停止", false);
+        log("已停止");
+    }
 
+    /** 只做拆机（杀 Host、关链路、收线程），不动 autoRetry；重连时也走这里 */
+    private static void teardown() {
+        stopping = true;
         try { if (proc != null) proc.destroy(); } catch (Throwable ignored) { }
         proc = null;
 
         // 顺序很重要：先把 fd 置 -1 再关，避免桥接线程拿到一个已经被复用/关闭的 fd 编号，
         // 读到别的设备或抛 EBADF 后一直重试
         closeLink();
-        // 先把 fd 置 -1 再关：桥接线程每轮都从 ptyFd 重新取，
-        // 置 -1 之后它们读到非法 fd 立即返回 -1 退出，不会再用到关闭后可能被复用的编号
         ptyFd = -1;
         try { PtyMux.closeMaster(); } catch (Throwable ignored) { }
 
@@ -232,9 +275,44 @@ public final class HostCore {
         joinQuietly(tLog);
         // join 超时（线程卡在 JNI 里）不能再让它跑第二轮：桥接线程都看 stopping 标志
         tUp = null; tDown = null; tLog = null;
+        running = false;
+    }
 
-        status("已停止", false);
-        log("已停止");
+    /**
+     * 链路断开或 Host 崩溃后自动重连：5→10→20→40→60 秒退避（上一轮跑够 2 分钟就重置），
+     * 界面与通知栏显示第几次重连。用户点「停止」即取消。
+     */
+    private static void scheduleRetry(final String why) {
+        synchronized (HostCore.class) {
+            if (!autoRetry || retryScheduled) return;
+            retryScheduled = true;
+        }
+        if (sessionStartMs > 0 && System.currentTimeMillis() - sessionStartMs > 120000L) {
+            retryCount = 0;
+        }
+        retryCount++;
+        int delay = 5;
+        for (int i = 1; i < retryCount && delay < RETRY_DELAY_MAX_S; i++) delay *= 2;
+        if (delay > RETRY_DELAY_MAX_S) delay = RETRY_DELAY_MAX_S;
+
+        final int d = delay;
+        final int n = retryCount;
+        log("自动重连：第 " + n + " 次，原因=" + why + "，" + d + " 秒后重试（点「停止」可取消）");
+        status("断链重连中（第 " + n + " 次，" + d + " 秒后）", false);
+
+        new Thread(new Runnable() {
+            public void run() {
+                // 先把残局收干净再等：板子已经断了，没必要让 Host 空转
+                try { teardown(); } catch (Throwable ignored) { }
+                try { Thread.sleep(d * 1000L); } catch (InterruptedException ignored) { }
+                if (!autoRetry) { retryScheduled = false; return; }
+                Context c = lastCtx;
+                String m = lastMode, b = lastBt, u = lastUsb;
+                retryScheduled = false;
+                if (c == null || m == null) return;
+                start(c, m, b, u);
+            }
+        }, "host-retry").start();
     }
 
     private static void joinQuietly(Thread t) {
@@ -503,8 +581,12 @@ public final class HostCore {
                         try { code = p.waitFor(); } catch (Throwable ignored) { }
                         log("MMDVMHost 进程已退出，exitCode=" + code
                                 + (code == 0 ? "" : "（非 0：常见为配置/串口/权限问题，上面几行就是原因）"));
-                        status("已停止", false);
-                        cleanup();
+                        if (autoRetry) {
+                            scheduleRetry("MMDVMHost 退出 exitCode=" + code);
+                        } else {
+                            status("已停止", false);
+                            cleanup();
+                        }
                     }
                 }
             }
@@ -558,6 +640,10 @@ public final class HostCore {
                     }
                 } catch (Throwable e) {
                     if (!stopping) log("硬件→Host 桥接结束：" + e.getMessage());
+                } finally {
+                    // 板子那头把 SPP 断了（read 返回 -1 / socket closed）也走这里：
+                    // 不重连的话界面会一直停在「运行中」，实际早就收不到了
+                    if (!stopping) scheduleRetry("硬件链路读结束");
                 }
             }
         }, "bridge-up");
@@ -593,6 +679,8 @@ public final class HostCore {
                     }
                 } catch (Throwable e) {
                     if (!stopping) log("Host→硬件桥接结束：" + e.getMessage());
+                } finally {
+                    if (!stopping) scheduleRetry("硬件链路写结束");
                 }
             }
         }, "bridge-down");
