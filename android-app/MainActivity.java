@@ -2869,8 +2869,10 @@ public class MainActivity extends Activity implements HostCore.Sink {
     public void onLog(final String line) {
         // 日志是每秒十几行的高频流，逐行 runOnUiThread 会把主线程消息队列灌满，
         // 主线程一忙就会跟桥接线程抢 CPU，间接造成丢帧。这里攒一批，一次投递。
-        final boolean hintRepair = !repairHintShown && line.indexOf("read failed") >= 0;
-        final boolean hintLogin = !loginHintShown && line.indexOf("Login to the master has failed") >= 0;
+        final boolean hintRepair = line.indexOf("read failed") >= 0;
+        final boolean hintModemOk = line.indexOf("MMDVM protocol version") >= 0;
+        final boolean hintLogin = line.indexOf("Login to the master has failed") >= 0;
+        final boolean hintLoginOk = line.indexOf("Logged into the master successfully") >= 0;
         boolean needPost;
         synchronized (logQueue) {
             logQueue.add(line);
@@ -2887,16 +2889,28 @@ public class MainActivity extends Activity implements HostCore.Sink {
                     logPostPending = false;
                 }
                 for (int i = 0; i < batch.size(); i++) appendLog(batch.get(i));
+                if (hintModemOk && repairHintShown) {
+                    // 板子重新握手成功，蓝牙那条黄条就不再成立
+                    repairHintShown = false;
+                    setStatus("设备已连接", "#66BB6A");
+                }
                 if (hintRepair && !repairHintShown) {
                     repairHintShown = true;
                     setStatus("蓝牙被板子直接断开，配对可能失效 → 点「重配蓝牙」", "#FFB74D");
                     appendLog("提示：这是配对记录失效的典型现象，点上面「重配蓝牙」清掉重配一次即可");
                 }
-                if (hintLogin && !loginHintShown) {
-                    loginHintShown = true;
+                if (hintLoginOk) {
+                    // MMDVMHost 登录失败会自己重试，成功后必须把红条撤掉，否则界面一直停在“被拒”
+                    loginHintShown = false;
+                    setStatus("已登录主服务器", "#66BB6A");
+                }
+                if (hintLogin) {
                     setStatus("BM 登录被拒：检查 DMR ID 和密码", "#EF5350");
-                    appendLog("提示：Brandmeister 拒绝了认证。先看「配置」里的 DMR ID 位数对不对"
-                            + "（多一位、少一位都会失败），再核对主服务器密码（Brandmeister 自助页里的那个）。");
+                    if (!loginHintShown) {
+                        loginHintShown = true;
+                        appendLog("提示：Brandmeister 拒绝了认证。先看「配置」里的 DMR ID 位数对不对"
+                                + "（多一位、少一位都会失败），再核对主服务器密码（Brandmeister 自助页里的那个）。");
+                    }
                 }
             }
         });
