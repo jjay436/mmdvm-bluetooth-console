@@ -294,7 +294,7 @@ namespace MmDvmPanel
 
         // config
         TextBox _txtCall, _txtId, _txtPort, _txtTx, _txtRx, _txtNetPort, _txtPass;
-        ComboBox _cboAddr;
+        ComboBox _cboAddr, _cboSuffix;
         readonly List<SrvEntry> _addrList = new List<SrvEntry>();
         CheckBox _chkRemote;
 
@@ -1791,6 +1791,7 @@ namespace MmDvmPanel
             int y = 42;
             _txtCall = AddField(card, ref y, "呼号 Callsign", 120);
             _txtId = AddField(card, ref y, "DMR ID", 160);
+            _cboSuffix = AddSuffixCombo(card, ref y, "BM 账户后缀", 120);
             _txtPort = AddField(card, ref y, "串口 Port", 180);
             _txtTx = AddField(card, ref y, "发射频率 MHz", 120);
             _txtRx = AddField(card, ref y, "接收频率 MHz", 120);
@@ -2739,6 +2740,47 @@ namespace MmDvmPanel
             return cb;
         }
 
+        ComboBox AddSuffixCombo(Control card, ref int y, string label, int w)
+        {
+            card.Controls.Add(new Label
+            {
+                Text = label,
+                ForeColor = Theme.Muted,
+                AutoSize = false,
+                Size = new Size(164, 22),
+                TextAlign = ContentAlignment.MiddleRight,
+                Location = new Point(12, y + 4)
+            });
+            var cb = new ComboBox
+            {
+                DropDownStyle = ComboBoxStyle.DropDownList,
+                FlatStyle = FlatStyle.Flat,
+                BackColor = Theme.CardAlt,
+                ForeColor = Theme.Text,
+                Font = Theme.Ui(9.5F),
+                Width = w,
+                Location = new Point(180, y),
+                MaxDropDownItems = 14
+            };
+            cb.Items.Add("无（不加后缀）");
+            for (int i = 0; i <= 99; i++) cb.Items.Add(i.ToString("00"));
+            cb.SelectedIndex = 0;
+            card.Controls.Add(cb);
+
+            card.Controls.Add(new Label
+            {
+                Text = "同一呼号要几台同时在线，就每台换一个后缀（00、01……）",
+                ForeColor = Theme.Muted,
+                AutoSize = true,
+                Font = Theme.Ui(8.5F),
+                Location = new Point(310, y + 6)
+            });
+            y += 38;
+            return cb;
+        }
+
+        string SufCfgPath { get { return Path.Combine(_baseDir, "bm-suffix.txt"); } }
+
         ComboBox AddComboField(Control card, ref int y, string label, int w)
         {
             card.Controls.Add(new Label
@@ -2831,7 +2873,7 @@ namespace MmDvmPanel
         void LoadConfigToUi()
         {
             _txtCall.Text = _ini.Get("General", "Callsign");
-            _txtId.Text = _ini.Get("General", "Id");
+            LoadIdAndSuffix();
             _txtPort.Text = NormalizePort(_ini.Get("Modem", "Port"));
             _txtTx.Text = HzToMhz(_ini.Get("Info", "TXFrequency"));
             _txtRx.Text = HzToMhz(_ini.Get("Info", "RXFrequency"));
@@ -2851,6 +2893,29 @@ namespace MmDvmPanel
             string tx = HzToMhz(_ini.Get("Info", "TXFrequency"));
             string rx = HzToMhz(_ini.Get("Info", "RXFrequency"));
             _vFreq.Text = string.Format("{0} / {1} MHz", tx, rx);
+        }
+
+        // 把 ini 里的完整 Id 拆成「本体 + 两位后缀」，后缀选项记录在 bm-suffix.txt，
+        // 没记录时才从 9 位 Id 末尾两位推断（避免把合法的 8/9 位 Id 误拆）
+        void LoadIdAndSuffix()
+        {
+            string fullId = _ini.Get("General", "Id") ?? "";
+            string pref = null;
+            try { if (File.Exists(SufCfgPath)) pref = File.ReadAllText(SufCfgPath).Trim(); } catch { }
+            if (string.IsNullOrEmpty(pref) && Regex.IsMatch(fullId, @"^\d{9}$")) pref = fullId.Substring(7);
+
+            _cboSuffix.SelectedIndex = 0;
+            if (!string.IsNullOrEmpty(pref) && !pref.Equals("none", StringComparison.OrdinalIgnoreCase))
+            {
+                int si = _cboSuffix.Items.IndexOf(pref);
+                if (si > 0)
+                {
+                    _cboSuffix.SelectedIndex = si;
+                    _txtId.Text = fullId.Length > 2 ? fullId.Substring(0, fullId.Length - 2) : fullId;
+                    return;
+                }
+            }
+            _txtId.Text = fullId;
         }
 
         static string HzToMhz(string hz)
@@ -2888,8 +2953,10 @@ namespace MmDvmPanel
         {
             string call = _txtCall.Text.Trim().ToUpperInvariant();
             if (call.Length < 3) { Warn("呼号至少 3 位"); return false; }
-            string id = _txtId.Text.Trim();
-            if (!Regex.IsMatch(id, @"^\d{6,9}$")) { Warn("DMR ID 应为 6-9 位数字"); return false; }
+            string idBase = _txtId.Text.Trim();
+            if (!Regex.IsMatch(idBase, @"^\d{6,7}$")) { Warn("DMR ID 本体填 6–7 位数字，两位后缀在下面「BM 账户后缀」里选"); return false; }
+            string sufSel = _cboSuffix.SelectedIndex <= 0 ? "none" : _cboSuffix.Items[_cboSuffix.SelectedIndex].ToString();
+            string id = idBase + (sufSel == "none" ? "" : sufSel);
             string port = NormalizePort(_txtPort.Text);
             if (string.IsNullOrWhiteSpace(port)) { Warn("串口不能为空"); return false; }
 
@@ -2905,6 +2972,7 @@ namespace MmDvmPanel
             _ini.Set("DMR Network", "Password", _txtPass.Text.Trim());
             _ini.Set("Remote Control", "Enable", _chkRemote.Checked ? "1" : "0");
             _ini.Save();
+            try { File.WriteAllText(SufCfgPath, sufSel); } catch { }
 
             _lblSub.Text = string.Format("{0} · {1} · TX {2} MHz · {3}",
                 call, id, _txtTx.Text.Trim(), addr);
@@ -3204,19 +3272,28 @@ namespace MmDvmPanel
                 return;
             }
 
+            // 起：语音头 / 迟到入会；止：正常结束、丢包中断、用户超时、看门狗、数据结束
+            // （MMDVMHost 每条终止都会打日志，所以不能靠超时去掐 8 秒，长话会被腰斩）
             if (text.Contains("received network late entry"))
             {
                 SetActivity(false, true);
                 return;
             }
+            if (text.Contains("received RF late entry"))
+            {
+                SetActivity(true, true);
+                return;
+            }
 
-            if (text.Contains("network end of voice transmission") || text.Contains("network watchdog has expired"))
+            if (text.Contains("network end of voice transmission") || text.Contains("network watchdog has expired")
+                || text.Contains("network user has timed out") || text.Contains("ended network data transmission"))
             {
                 SetActivity(false, false);
                 return;
             }
 
-            if (text.Contains("end of voice transmission") && text.Contains("RF"))
+            if ((text.Contains("RF end of voice transmission") || text.Contains("RF voice transmission lost")
+                || text.Contains("RF user has timed out") || text.Contains("ended RF data transmission")))
             {
                 SetActivity(true, false);
                 return;
@@ -3506,13 +3583,14 @@ namespace MmDvmPanel
             if (_rxOn)
             {
                 double s = (DateTime.Now - _rxAt).TotalSeconds;
-                if (s > 8) SetActivity(true, false);
+                // 结束行没到才当兜底：长话实测 20 秒以上，8 秒会把灯掐掉
+                if (s > 35) SetActivity(true, false);
                 else if (_lblRxTime != null) _lblRxTime.Text = s.ToString("0.0") + " 秒";
             }
             if (_txOn)
             {
                 double s = (DateTime.Now - _txAt).TotalSeconds;
-                if (s > 8) SetActivity(false, false);
+                if (s > 35) SetActivity(false, false);
                 else if (_lblTxTime != null) _lblTxTime.Text = s.ToString("0.0") + " 秒";
             }
             if (_proc != null && !_proc.HasExited && _lblStateChip.Text.StartsWith("启动中") && _proc.StartTime.AddSeconds(8) < DateTime.Now)

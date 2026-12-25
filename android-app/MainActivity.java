@@ -130,8 +130,9 @@ public class MainActivity extends Activity implements HostCore.Sink {
                 }
             }
             lastTickAt = nowTick;
-            if (rxOn && System.currentTimeMillis() - rxAt > 8000) setActivity(true, false);
-            if (txOn && System.currentTimeMillis() - txAt > 8000) setActivity(false, false);
+            // 结束行没收到时只当兜底：长话实测能到 20 秒以上，8 秒会把话砍断
+            if (rxOn && System.currentTimeMillis() - rxAt > 30000) setActivity(true, false);
+            if (txOn && System.currentTimeMillis() - txAt > 30000) setActivity(false, false);
             redrawAct();
             if (tvStats != null) {
                 String s = HostCore.statsLine();
@@ -184,7 +185,7 @@ public class MainActivity extends Activity implements HostCore.Sink {
             TextView tv = (TextView) super.getDropDownView(position, convertView, parent);
             tv.setTextColor(color);
             tv.setTextSize(14);
-            tv.setBackgroundColor(Color.parseColor("#1E2630"));
+            tv.setBackgroundColor(c(0xFF1E2630));
             tv.setPadding(dp(12), dp(10), dp(12), dp(10));
             return tv;
         }
@@ -200,9 +201,358 @@ public class MainActivity extends Activity implements HostCore.Sink {
         }
     };
 
+    // ---------- 界面配色：三套令牌，跟 PC 面板同一套（深空蓝 / 石墨 / 终端） ----------
+    // 界面代码里颜色一律写成 c(0xFFxxxxxx)，基准色在这里翻译成当前配色，换色不用改界面代码
+    private static final int R_BG = 0, R_BG2 = 1, R_SURF = 2, R_SURFALT = 3, R_SURF2 = 4, R_BORDER = 5,
+            R_TEXT = 6, R_TEXTB = 7, R_DIM = 8, R_DIM2 = 9, R_ACCENT = 10, R_GREEN = 11,
+            R_AMBER = 12, R_RED = 13, R_OKBG = 14, R_WARNBG = 15, R_ERRBG = 16;
+    private static final String[] PAL_NAMES = {
+            "深空蓝", "海洋", "森林", "暗夜", "日落", "高对比", "石墨", "樱花", "终端" };
+    // 9 套全部按 APRSLocus 源码 builtinPresets 的 token 取值（槽位：BG/BG2/SURF/SURFALT/SURF2/BORDER
+    // TEXT/TEXTB/DIM/DIM2/ACCENT/成功/警告/危险/OK底/WARN底/ERR底）
+    private static final int[][] PAL = {
+            // 0 深空蓝＝本 App 原来的样子
+            { 0xFF0B0F14, 0xFF12161C, 0xFF151B23, 0xFF141A22, 0xFF1E2630, 0xFF2B3644,
+                    0xFFCFD8DC, 0xFFE6EDF3, 0xFF78909C, 0xFF8899AA, 0xFF4FC3F7, 0xFF66BB6A,
+                    0xFFFFB74D, 0xFFEF5350, 0xFF16261C, 0xFF2A2418, 0xFF2A1A1A },
+            // 1 海洋 builtin:ocean（浅）primary 0E7490 / bg F0F6F9 / bgSoft E4EFF4
+            //   textPrimary 17313A / textSecondary 48646E / info 0EA5A4
+            { 0xFFF0F6F9, 0xFFE4EFF4, 0xFFFFFFFF, 0xFFE4EFF4, 0xFFEAF2F6, 0xFFE5E9F0,
+                    0xFF17313A, 0xFF17313A, 0xFF48646E, 0xFF94A0B2, 0xFF0E7490, 0xFF16A34A,
+                    0xFFD97706, 0xFFE11D48, 0xFFD6ECE4, 0xFFEDE7DC, 0xFFEEDCE4 },
+            // 2 森林 builtin:forest（浅）primary 15803D / bg F1F7F2 / bgSoft E6F0E8
+            //   textPrimary 1B2E20 / textSecondary 4C6552 / success 15803D
+            { 0xFFF1F7F2, 0xFFE6F0E8, 0xFFFFFFFF, 0xFFE6F0E8, 0xFFEBF3EC, 0xFFE5E9F0,
+                    0xFF1B2E20, 0xFF1B2E20, 0xFF4C6552, 0xFF94A0B2, 0xFF15803D, 0xFF15803D,
+                    0xFFD97706, 0xFFE11D48, 0xFFD6EDDE, 0xFFEEE8D6, 0xFFEFDCDD },
+            // 3 暗夜 builtin:midnight（深）primary 818CF8 / surface 131A26 / bg 0B1017
+            //   bgSoft 151D2B / textPrimary E8ECF5 / textSecondary 9AA7BC / divider 232C3D, radius 12
+            { 0xFF0B1017, 0xFF151D2B, 0xFF131A26, 0xFF1B2230, 0xFF1B2230, 0xFF232C3D,
+                    0xFFE8ECF5, 0xFFE8ECF5, 0xFF9AA7BC, 0xFF7A8699, 0xFF818CF8, 0xFF16A34A,
+                    0xFFD97706, 0xFFE11D48, 0xFF0C221D, 0xFF231C15, 0xFF25121D },
+            // 4 日落 builtin:sunset（浅）primary EA580C / bg FBF4EE / bgSoft F6E8DC
+            //   textPrimary 3A2416 / textSecondary 6B5346 / warning C2410C
+            { 0xFFFBF4EE, 0xFFF6E8DC, 0xFFFFFFFF, 0xFFF6E8DC, 0xFFF9EEE5, 0xFFE5E9F0,
+                    0xFF3A2416, 0xFF3A2416, 0xFF6B5346, 0xFF94A0B2, 0xFFEA580C, 0xFF16A34A,
+                    0xFFC2410C, 0xFFE11D48, 0xFFDFEADA, 0xFFF4DED3, 0xFFF8DADA },
+            // 5 高对比 builtin:contrast（浅）primary 0B5FFF / bg FFFFFF / divider 9AA5B5
+            //   textPrimary 000000 / textMuted 4A5568 / success 0F7A38 / warning A65A00 / danger C4103A
+            { 0xFFFFFFFF, 0xFFF2F4F8, 0xFFFFFFFF, 0xFFF2F4F8, 0xFFF2F4F8, 0xFF9AA5B5,
+                    0xFF000000, 0xFF000000, 0xFF2B3445, 0xFF4A5568, 0xFF0B5FFF, 0xFF0F7A38,
+                    0xFFA65A00, 0xFFC4103A, 0xFFE2EEE7, 0xFFF4EBE0, 0xFFF8E2E7 },
+            // 6 石墨 builtin:graphite（深）primary 22D3EE / surface 171B21 / bg 0E1116
+            //   bgSoft 171C23 / surfaceAlt 1F242C / textPrimary E7EBF0 / divider 262D36, radius 10
+            { 0xFF0E1116, 0xFF171C23, 0xFF171B21, 0xFF1F242C, 0xFF1F242C, 0xFF262D36,
+                    0xFFE7EBF0, 0xFFE7EBF0, 0xFF9BA6B4, 0xFF6B7684, 0xFF22D3EE, 0xFF16A34A,
+                    0xFFD97706, 0xFFE11D48, 0xFF0F251D, 0xFF2A1F13, 0xFF2B121C },
+            // 7 樱花 builtin:sakura（浅）primary DB2777 / bg FDF4F8 / bgSoft FAE8F1
+            //   surface FFFFFF / surfaceAlt F7E9F0 / textPrimary 3B1F2B / divider F0DCE6, radius 18
+            { 0xFFFDF4F8, 0xFFFAE8F1, 0xFFFFFFFF, 0xFFF7E9F0, 0xFFFBEFF4, 0xFFF0DCE6,
+                    0xFF3B1F2B, 0xFF3B1F2B, 0xFF7A5566, 0xFFA98C99, 0xFFDB2777, 0xFF16A34A,
+                    0xFFD97706, 0xFFE11D48, 0xFFE1EAE3, 0xFFF9E5DB, 0xFFF9DAE3 },
+            // 8 终端 builtin:terminal（深）primary 4ADE80 / surface 101510 / bg 080B08
+            //   bgSoft 101710 / surfaceAlt 182018 / textPrimary D7F5DE / divider 1E2A1E, radius 4
+            { 0xFF080B08, 0xFF101710, 0xFF101510, 0xFF182018, 0xFF182018, 0xFF1E2A1E,
+                    0xFFD7F5DE, 0xFFD7F5DE, 0xFF86A88E, 0xFF5E7A66, 0xFF4ADE80, 0xFF16A34A,
+                    0xFFD97706, 0xFFE11D48, 0xFF0A2011, 0xFF251A08, 0xFF260D10 }
+    };
+    private static int palIdx = 0;
+    /** 各主题基准圆角（APRSLocus 里 默认16 / 海洋16 / 森林16 / 暗夜12 / 日落16 / 高对比8 / 石墨10 / 樱花18 / 终端4） */
+    private static final int[] PAL_RADIUS = { 10, 16, 16, 12, 16, 8, 10, 18, 4 };
+    /** 每套主题对应的壁纸文件后缀 */
+    private static final String[] PAL_KEYS = {
+            "deepblue", "ocean", "forest", "midnight", "sunset", "contrast", "graphite", "sakura", "terminal" };
+    /** 哪几套是浅色（壁纸要浅、状态栏图标要深） */
+    private static final boolean[] PAL_LIGHT = { false, true, true, false, true, true, false, true, false };
+
+    // ---------- 界面材质（照搬 APRSLocus 的 UiMaterial：面层透明度 + 壁纸） ----------
+    private static final String[] MAT_NAMES = { "无", "玻璃", "亚克力", "全玻璃" };
+    private static final float[] MAT_ALPHA = { 1.0f, 0.55f, 0.78f, 0.42f };
+    private static int matIdx = 0;
+    /** 壁纸不透明度（APRSLocus bgOpacity 默认 0.3） */
+    private static float bgOpacity = 0.62f;
+    /** 材质壁纸层（换配色时要一起换图，否则壁纸和界面两套色） */
+    private android.widget.ImageView wpView = null;
+
+    private static boolean materialOn() { return matIdx > 0; }
+    /** 配置对话框引用：材质切换后要把它关掉再重建界面 */
+    private AlertDialog curCfgDialog;
+
+    /** 读记住的配色；老版本只存过 palette（1=石墨 2=终端），顺手迁移到新的 9 套序号 */
+    private void loadPalettePref() {
+        android.content.SharedPreferences sp = getSharedPreferences("cfg", MODE_PRIVATE);
+        int v = sp.getInt("palette_v2", -1);
+        if (v < 0) {
+            int old = sp.getInt("palette", 0);
+            v = old == 1 ? 6 : (old == 2 ? 8 : 0);
+        }
+        palIdx = (v >= 0 && v < PAL.length) ? v : 0;
+    }
+
+    /** 状态栏/导航栏跟着配色走，浅色主题下图标要转深，否则白字看不见 */
+    private void applySystemBars() {
+        try {
+            getWindow().setStatusBarColor(PAL[palIdx][R_BG]);
+            getWindow().setNavigationBarColor(PAL[palIdx][R_BG]);
+            if (android.os.Build.VERSION.SDK_INT >= 30) {
+                android.view.WindowInsetsController ic = getWindow().getInsetsController();
+                if (ic != null) {
+                    int mask = android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+                            | android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
+                    ic.setSystemBarsAppearance(PAL_LIGHT[palIdx] ? mask : 0, mask);
+                }
+            }
+            int vis = getWindow().getDecorView().getSystemUiVisibility();
+            int lightFlag = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
+            if (PAL_LIGHT[palIdx]) {
+                vis |= lightFlag;
+            } else {
+                vis &= ~lightFlag;
+            }
+            if (android.os.Build.VERSION.SDK_INT >= 26) {
+                int navFlag = View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+                if (PAL_LIGHT[palIdx]) vis |= navFlag; else vis &= ~navFlag;
+            }
+            getWindow().getDecorView().setSystemUiVisibility(vis);
+        } catch (Throwable ignored) { }
+    }
+
+    /** 圆角跟着主题走，终端主题更方一些 */
+    private int rdp(int base) {
+        return Math.max(2, Math.round(base * PAL_RADIUS[palIdx] / 10f));
+    }
+
+    /** 基准色 → 语义槽；界面里出现过的每个色都登记在这，没登记的按原色返回 */
+    private static int roleOf(int base) {
+        switch (base) {
+            case 0xFF0B0F14: case 0xFF0E1116: return R_BG;
+            case 0xFF12161C: return R_BG2;
+            case 0xFF151B23: return R_SURF;
+            case 0xFF141A22: return R_SURFALT;
+            case 0xFF1E2630: case 0xFF1B2129: case 0xFF17222E: return R_SURF2;
+            case 0xFF2B3644: case 0xFF2C4257: case 0xFF2E5A3C: return R_BORDER;
+            case 0xFFCFD8DC: return R_TEXT;
+            case 0xFFE6EDF3: case 0xFFE3F2FD: case 0xFFFFFFFF: return R_TEXTB;
+            case 0xFF78909C: case 0xFF607D8B: case 0xFF546E7A: case 0xFF5C6B7A: return R_DIM;
+            case 0xFF8899AA: case 0xFF7C8B9A: case 0xFF8FA3B0: case 0xFFB0BEC5: return R_DIM2;
+            case 0xFF4FC3F7: case 0xFF2F81F7: return R_ACCENT;
+            case 0xFF66BB6A: case 0xFF9CCC65: return R_GREEN;
+            case 0xFFFFB74D: return R_AMBER;
+            case 0xFFEF5350: return R_RED;
+            case 0xFF16261C: case 0xFF14321F: return R_OKBG;
+            case 0xFF5A4A22: case 0xFF2A2418: return R_WARNBG;
+            case 0xFF5A2A2A: case 0xFF2A1A1A: case 0xFF3A1414: return R_ERRBG;
+            default: return -1;
+        }
+    }
+
+    /** 界面里写颜色统一走这里：传基准色，拿当前配色的色值 */
+    private static int c(int base) {
+        int r = roleOf(base);
+        if (r < 0) return base;
+        int col = PAL[palIdx][r];
+        // 开了材质：卡片/输入框这类「面」变半透明，底下的壁纸才透得出来（跟 APRSLocus 一样）
+        if (matIdx > 0 && (r == R_BG2 || r == R_SURF || r == R_SURFALT || r == R_SURF2)) {
+            col = (col & 0x00FFFFFF) | (((int) (255 * MAT_ALPHA[matIdx])) << 24);
+        }
+        return col;
+    }
+
+    /** "#RRGGBB" 字符串版本（有些地方颜色是常量字符串传进来的） */
+    private static int hx(String s) {
+        try {
+            return c(0xFF000000 | Integer.parseInt(s.replace("#", ""), 16));
+        } catch (Throwable t) {
+            return 0xFFCFD8DC;
+        }
+    }
+
+    private static int mapColor(int col, int[] from, int[] to) {
+        for (int i = 0; i < from.length; i++) if (from[i] == col) return to[i];
+        return col;
+    }
+
+    /** 换色不重建界面：沿控件树把「旧配色的色」逐个换成新配色的色 */
+    private void retint(View v, int[] from, int[] to) {
+        if (v == null) return;
+        if (v instanceof TextView) {
+            TextView tv = (TextView) v;
+            int tc = tv.getCurrentTextColor();
+            int nc = mapColor(tc, from, to);
+            if (nc != tc) tv.setTextColor(nc);
+        }
+        android.graphics.drawable.Drawable d = v.getBackground();
+        if (d instanceof GradientDrawable) {
+            GradientDrawable gd = (GradientDrawable) d;
+            try {
+                android.content.res.ColorStateList cs = gd.getColor();
+                if (cs != null) {
+                    int oc = cs.getDefaultColor();
+                    int nc = mapColor(oc, from, to);
+                    if (nc != oc) gd.setColor(nc);
+                }
+            } catch (Throwable ignored) { }
+        } else if (d instanceof android.graphics.drawable.ColorDrawable) {
+            int oc = ((android.graphics.drawable.ColorDrawable) d).getColor();
+            int nc = mapColor(oc, from, to);
+            if (nc != oc) v.setBackgroundColor(nc);
+        }
+        if (v instanceof ViewGroup) {
+            ViewGroup vg = (ViewGroup) v;
+            for (int i = 0; i < vg.getChildCount(); i++) retint(vg.getChildAt(i), from, to);
+        }
+    }
+
+    /** 切配色：立刻原地换色，存进 cfg，下次启动照旧。src 用来把弹窗所在的窗口也一起换 */
+    private void switchPalette(int idx, View src) {
+        if (idx < 0 || idx >= PAL.length || idx == palIdx) return;
+        int[] from = PAL[palIdx];
+        int[] to = PAL[idx];
+        palIdx = idx;
+        retint(getWindow().getDecorView(), from, to);
+        if (src != null && src.getRootView() != null && src.getRootView() != getWindow().getDecorView())
+            retint(src.getRootView(), from, to);
+        loadWallpaper();
+        getSharedPreferences("cfg", MODE_PRIVATE).edit().putInt("palette_v2", idx).apply();
+        applySystemBars();
+        setStatus("界面配色已换成「" + PAL_NAMES[idx] + "」", "#66BB6A");
+    }
+
+    /** 配置页顶部那张色卡 */
+    private View paletteCard() {
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setBackground(roundBg(c(0xFF1E2630), 12, c(0xFF2B3644)));
+        card.setPadding(dp(10), dp(8), dp(10), dp(8));
+
+        // 标题行：左边说明，右边显示当前配色名
+        LinearLayout head = new LinearLayout(this);
+        head.setOrientation(LinearLayout.HORIZONTAL);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        TextView title = new TextView(this);
+        title.setText("界面配色");
+        title.setTextSize(11f);
+        title.setTextColor(c(0xFF8899AA));
+        TextView curName = new TextView(this);
+        curName.setTextSize(11f);
+        curName.setSingleLine(true);
+        curName.setGravity(Gravity.END);
+        curName.setLayoutParams(new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        head.addView(title);
+        head.addView(curName);
+        card.addView(head);
+
+        // 9 套配色一行圆点，点一下就换（省掉 3×3 格子的高度）
+        LinearLayout dotRow = new LinearLayout(this);
+        dotRow.setOrientation(LinearLayout.HORIZONTAL);
+        dotRow.setPadding(0, dp(6), 0, 0);
+        card.addView(dotRow);
+        final View[] dots = new View[PAL.length];
+        final android.widget.FrameLayout[] dotHolders = new android.widget.FrameLayout[PAL.length];
+        final Runnable[] sync = new Runnable[1];
+        for (int i = 0; i < PAL.length; i++) {
+            final int idx = i;
+            android.widget.FrameLayout cell = new android.widget.FrameLayout(this);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(32), 1f);
+            cell.setLayoutParams(lp);
+            View dot = new View(this);
+            android.widget.FrameLayout.LayoutParams dlp =
+                    new android.widget.FrameLayout.LayoutParams(dp(20), dp(20));
+            dlp.gravity = Gravity.CENTER;
+            dot.setLayoutParams(dlp);
+            dot.setBackground(dotBg(PAL[i][R_ACCENT], PAL[i][R_BORDER], false));
+            cell.addView(dot);
+            dots[i] = dot;
+            dotHolders[i] = cell;
+            cell.setOnClickListener(new View.OnClickListener() {
+                public void onClick(View v) {
+                    switchPalette(idx, v);
+                    sync[0].run();
+                }
+            });
+            dotRow.addView(cell);
+        }
+
+        // 界面材质：跟 APRSLocus 一样四档（无 / 玻璃 / 亚克力 / 全玻璃），一行放完
+        TextView matTitle = new TextView(this);
+        matTitle.setText("界面材质");
+        matTitle.setTextSize(11f);
+        matTitle.setTextColor(c(0xFF8899AA));
+        matTitle.setPadding(0, dp(10), 0, dp(5));
+        card.addView(matTitle);
+
+        final LinearLayout[] mchips = new LinearLayout[MAT_NAMES.length];
+        final TextView[] mlabels = new TextView[MAT_NAMES.length];
+        LinearLayout mrow1 = new LinearLayout(this);
+        mrow1.setOrientation(LinearLayout.HORIZONTAL);
+        for (int i = 0; i < MAT_NAMES.length; i++) {
+            final int idx = i;
+            LinearLayout chip = new LinearLayout(this);
+            chip.setOrientation(LinearLayout.HORIZONTAL);
+            chip.setGravity(Gravity.CENTER);
+            chip.setPadding(dp(4), dp(6), dp(4), dp(6));
+            chip.setBackground(roundBg(c(0xFF151B23), 10, i == matIdx ? c(0xFF4FC3F7) : c(0xFF2B3644)));
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0,
+                    ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            if (i > 0) lp.leftMargin = dp(5);
+            chip.setLayoutParams(lp);
+
+            TextView lb = new TextView(this);
+            lb.setText(MAT_NAMES[i]);
+            lb.setTextSize(11f);
+            lb.setSingleLine(true);
+            lb.setTextColor(i == matIdx ? c(0xFFE6EDF3) : c(0xFF8899AA));
+            chip.addView(lb);
+
+            mchips[i] = chip;
+            mlabels[i] = lb;
+            chip.setOnClickListener(new View.OnClickListener() {
+                public void onClick(View v) {
+                    matIdx = idx;
+                    getSharedPreferences("cfg", MODE_PRIVATE).edit().putInt("material", idx).apply();
+                    // 材质要重新铺壁纸，重建一次主界面最省事
+                    if (curCfgDialog != null) curCfgDialog.dismiss();
+                    enterMain();
+                    setStatus("界面材质：" + (idx == 0 ? "无（纯色）" : MAT_NAMES[idx]), "#66BB6A");
+                }
+            });
+            mrow1.addView(chip);
+        }
+        card.addView(mrow1);
+
+        // 换色后刷新圆点描边 / 当前配色名 / 材质格描边（retint 之后再刷一遍，避免圆点被当成旧主题色改掉）
+        sync[0] = new Runnable() {
+            public void run() {
+                for (int k = 0; k < PAL.length; k++) {
+                    dots[k].setBackground(dotBg(PAL[k][R_ACCENT], PAL[k][R_BORDER], k == palIdx));
+                }
+                curName.setText(PAL_NAMES[palIdx]);
+                curName.setTextColor(c(0xFF4FC3F7));
+                title.setTextColor(c(0xFF8899AA));
+                matTitle.setTextColor(c(0xFF8899AA));
+            }
+        };
+        sync[0].run();
+        return card;
+    }
+
+    /** 一个圆的色点：选中时外面套一圈当前强调色的描边 */
+    private android.graphics.drawable.GradientDrawable dotBg(int fill, int border, boolean sel) {
+        android.graphics.drawable.GradientDrawable g = new android.graphics.drawable.GradientDrawable();
+        g.setShape(android.graphics.drawable.GradientDrawable.OVAL);
+        g.setColor(fill);
+        g.setStroke(dp(sel ? 3 : 1), sel ? c(0xFF4FC3F7) : border);
+        return g;
+    }
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        // 先按记住的配色建界面，界面代码里所有颜色都走 c(基准色) 翻译
+        loadPalettePref();
+        matIdx = getSharedPreferences("cfg", MODE_PRIVATE).getInt("material", 0);
+        if (matIdx < 0 || matIdx >= MAT_NAMES.length) matIdx = 0;
         // 首次安装后第一次打开：先过后台保活向导（安装完成那一刻系统不给界面，只能做到这一步）
         if (!KeepAlive.guideDone(this)) {
             setContentView(buildGuide(false));
@@ -214,6 +564,7 @@ public class MainActivity extends Activity implements HostCore.Sink {
     /** 建主界面 + 初始化。首次从向导进来、从配置里看完向导回来，都走这里 */
     private void enterMain() {
         setContentView(buildUi());
+        applySystemBars();
         // API 33+ 通知是运行时权限：不申请的话前台服务通知根本不显示
         requestNotifPermission();
 
@@ -252,7 +603,7 @@ public class MainActivity extends Activity implements HostCore.Sink {
             ((ViewGroup) tvLog.getParent()).removeView(tvLog);
         }
         String statusText = tvStatus == null ? "" : tvStatus.getText().toString();
-        int statusColor = tvStatus == null ? Color.parseColor("#FFB74D") : tvStatus.getCurrentTextColor();
+        int statusColor = tvStatus == null ? c(0xFFFFB74D) : tvStatus.getCurrentTextColor();
         int modePos = spMode == null ? 0 : spMode.getSelectedItemPosition();
         String devKey = null;
         if (spDevice != null) {
@@ -278,6 +629,7 @@ public class MainActivity extends Activity implements HostCore.Sink {
         }
         if (modePos > 0) spMode.setSelection(modePos);
         refreshDevices();
+        applySystemBars();
         redrawAct();
         renderRecent();
         if (devKey != null) {
@@ -298,19 +650,19 @@ public class MainActivity extends Activity implements HostCore.Sink {
 
         LinearLayout col = new LinearLayout(this);
         col.setOrientation(LinearLayout.VERTICAL);
-        col.setBackgroundColor(Color.parseColor("#12161C"));
+        col.setBackgroundColor(c(0xFF12161C));
         col.setPadding(dp(14), dp(18), dp(14), dp(16));
 
         TextView title = new TextView(this);
         title.setText("MMDVM 手机主机");
-        title.setTextColor(Color.parseColor("#4FC3F7"));
+        title.setTextColor(c(0xFF4FC3F7));
         title.setTextSize(20);
         title.setTypeface(Typeface.DEFAULT_BOLD);
         col.addView(title);
 
         TextView sub = new TextView(this);
         sub.setText(fromMain ? "后台保活 · 随时可改" : "首次打开 · 后台保活向导");
-        sub.setTextColor(Color.parseColor("#8899AA"));
+        sub.setTextColor(c(0xFF8899AA));
         sub.setTextSize(12);
         sub.setPadding(0, dp(2), 0, dp(12));
         col.addView(sub);
@@ -322,14 +674,14 @@ public class MainActivity extends Activity implements HostCore.Sink {
         intro.setPadding(dp(12), dp(10), dp(12), dp(10));
         TextView introT = new TextView(this);
         introT.setText("先花两分钟做三件事，退到后台才不会被系统冻住");
-        introT.setTextColor(Color.parseColor("#E3F2FD"));
+        introT.setTextColor(c(0xFFE3F2FD));
         introT.setTextSize(14);
         introT.setTypeface(Typeface.DEFAULT_BOLD);
         intro.addView(introT);
         TextView introD = new TextView(this);
         introD.setText("MIUI 的冻结不看电池白名单，只认「省电策略 = 无限制」；"
                 + "这几项系统不让应用自己改，只能由你点一下——点「去设置」跳过去，回来会重新判断。");
-        introD.setTextColor(Color.parseColor("#8899AA"));
+        introD.setTextColor(c(0xFF8899AA));
         introD.setTextSize(11);
         introD.setPadding(0, dp(4), 0, 0);
         intro.addView(introD);
@@ -371,7 +723,7 @@ public class MainActivity extends Activity implements HostCore.Sink {
                 KeepAlive.STATE_UNKNOWN, null, null));
 
         Button done = makeButton("我已完成，开始使用");
-        done.setTextColor(Color.parseColor("#FFFFFF"));
+        done.setTextColor(c(0xFFFFFFFF));
         done.setBackground(makeCardBg("#2F81F7", "#2F81F7"));
         done.setTextSize(15);
         LinearLayout.LayoutParams lpDone = new LinearLayout.LayoutParams(
@@ -388,7 +740,7 @@ public class MainActivity extends Activity implements HostCore.Sink {
 
         TextView later = new TextView(this);
         later.setText(fromMain ? "返回主界面" : "稍后再说（不完成也能用，只是后台容易被冻）");
-        later.setTextColor(Color.parseColor("#8899AA"));
+        later.setTextColor(c(0xFF8899AA));
         later.setTextSize(12);
         later.setGravity(Gravity.CENTER);
         later.setPadding(0, dp(12), 0, dp(6));
@@ -402,13 +754,13 @@ public class MainActivity extends Activity implements HostCore.Sink {
 
         TextView foot = new TextView(this);
         foot.setText("以后想重看：主界面「后台保活」那一行点一下；被系统冻过会记进运行统计和运行日志。");
-        foot.setTextColor(Color.parseColor("#5C6B7A"));
+        foot.setTextColor(c(0xFF5C6B7A));
         foot.setTextSize(11);
         foot.setPadding(0, dp(8), 0, 0);
         col.addView(foot);
 
         ScrollView sv = new ScrollView(this);
-        sv.setBackgroundColor(Color.parseColor("#12161C"));
+        sv.setBackgroundColor(c(0xFF12161C));
         sv.addView(col);
         return sv;
     }
@@ -431,7 +783,7 @@ public class MainActivity extends Activity implements HostCore.Sink {
 
         TextView t = new TextView(this);
         t.setText(idx + ". " + name);
-        t.setTextColor(Color.parseColor("#E3F2FD"));
+        t.setTextColor(c(0xFFE3F2FD));
         t.setTextSize(15);
         t.setTypeface(Typeface.DEFAULT_BOLD);
         t.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
@@ -449,7 +801,7 @@ public class MainActivity extends Activity implements HostCore.Sink {
         TextView chip = new TextView(this);
         chip.setText(chipText);
         chip.setTextSize(11);
-        chip.setTextColor(Color.parseColor(chipColor));
+        chip.setTextColor(hx(chipColor));
         chip.setBackground(makeCardBg(chipFill, chipStroke));
         chip.setPadding(dp(8), dp(2), dp(8), dp(2));
         head.addView(chip);
@@ -457,7 +809,7 @@ public class MainActivity extends Activity implements HostCore.Sink {
 
         TextView d = new TextView(this);
         d.setText(desc);
-        d.setTextColor(Color.parseColor("#8899AA"));
+        d.setTextColor(c(0xFF8899AA));
         d.setTextSize(11);
         d.setPadding(0, dp(4), 0, 0);
         card.addView(d);
@@ -465,7 +817,7 @@ public class MainActivity extends Activity implements HostCore.Sink {
         if (action != null && click != null) {
             Button go = makeButton(action + " ›");
             go.setTextSize(12);
-            go.setTextColor(Color.parseColor("#4FC3F7"));
+            go.setTextColor(c(0xFF4FC3F7));
             go.setBackground(makeCardBg("#17222E", "#2C4257"));
             LinearLayout.LayoutParams lpGo = new LinearLayout.LayoutParams(dp(120), dp(34));
             lpGo.topMargin = dp(8);
@@ -483,11 +835,11 @@ public class MainActivity extends Activity implements HostCore.Sink {
         boolean notif = KeepAlive.notifEnabled(this);
         if (batt && notif) {
             tvKeepAlive.setText("后台保活 ✓ 省电已无限制、通知已开");
-            tvKeepAlive.setTextColor(Color.parseColor("#66BB6A"));
+            tvKeepAlive.setTextColor(c(0xFF66BB6A));
         } else {
             String miss = !batt ? "省电策略未设「无限制」" : "通知未允许";
             tvKeepAlive.setText("后台保活 ✗ " + miss + "，点这里去设置");
-            tvKeepAlive.setTextColor(Color.parseColor("#FFB74D"));
+            tvKeepAlive.setTextColor(c(0xFFFFB74D));
         }
     }
 
@@ -495,14 +847,15 @@ public class MainActivity extends Activity implements HostCore.Sink {
         return (int) TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v, getResources().getDisplayMetrics());
     }
 
-    private LinearLayout buildUi() {
+    private View buildUi() {
         showingGuide = false;
         boolean land = getResources().getConfiguration().orientation
                 == android.content.res.Configuration.ORIENTATION_LANDSCAPE;
 
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(land ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
-        root.setBackgroundColor(Color.parseColor("#12161C"));
+        // 开了材质就让壁纸透出来，卡片自己半透明，所以根底不能再铺实色
+        root.setBackgroundColor(materialOn() ? 0x00000000 : c(0xFF12161C));
         root.setPadding(dp(14), land ? dp(10) : dp(14), dp(14), dp(10));
 
         // 控件列（竖屏直接铺开，横屏放左边一列并可滚动）
@@ -511,14 +864,14 @@ public class MainActivity extends Activity implements HostCore.Sink {
 
         TextView title = new TextView(this);
         title.setText("MMDVM 手机主机");
-        title.setTextColor(Color.parseColor("#4FC3F7"));
+        title.setTextColor(c(0xFF4FC3F7));
         title.setTextSize(20);
         title.setTypeface(Typeface.DEFAULT_BOLD);
         col.addView(title);
 
         TextView sub = new TextView(this);
         sub.setText("手机本地跑 MMDVMHost，蓝牙或 USB 接热点板，WiFi 连 DMR 网络");
-        sub.setTextColor(Color.parseColor("#8899AA"));
+        sub.setTextColor(c(0xFF8899AA));
         sub.setTextSize(12);
         sub.setPadding(0, dp(2), 0, land ? dp(6) : dp(10));
         col.addView(sub);
@@ -530,7 +883,7 @@ public class MainActivity extends Activity implements HostCore.Sink {
 
         tvStatus = new TextView(this);
         tvStatus.setText("空闲");
-        tvStatus.setTextColor(Color.parseColor("#FFB74D"));
+        tvStatus.setTextColor(c(0xFFFFB74D));
         tvStatus.setTextSize(14);
         tvStatus.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         rowStatus.addView(tvStatus);
@@ -550,7 +903,7 @@ public class MainActivity extends Activity implements HostCore.Sink {
         // 今日运行记录：点一下看明细
         tvStats = new TextView(this);
         tvStats.setText(HostCore.statsLine());
-        tvStats.setTextColor(Color.parseColor("#78909C"));
+        tvStats.setTextColor(c(0xFF78909C));
         tvStats.setTextSize(11);
         tvStats.setPadding(0, dp(1), 0, dp(6));
         tvStats.setOnClickListener(new View.OnClickListener() {
@@ -575,18 +928,18 @@ public class MainActivity extends Activity implements HostCore.Sink {
 
         TextView lblMode = new TextView(this);
         lblMode.setText("连接方式");
-        lblMode.setTextColor(Color.parseColor("#CFD8DC"));
+        lblMode.setTextColor(c(0xFFCFD8DC));
         lblMode.setPadding(0, 0, dp(8), 0);
         rowMode.addView(lblMode);
 
         spMode = new Spinner(this);
         spMode.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        spMode.setBackgroundColor(Color.parseColor("#1E2630"));
+        spMode.setBackgroundColor(c(0xFF1E2630));
         List<String> modes = new ArrayList<String>();
         modes.add("蓝牙串口 (SPP)");
         modes.add("USB OTG 串口");
         modes.add("不接硬件");
-        ArrayAdapter<String> modeAdapter = new DarkAdapter(this, modes, Color.parseColor("#CFD8DC"));
+        ArrayAdapter<String> modeAdapter = new DarkAdapter(this, modes, c(0xFFCFD8DC));
         spMode.setAdapter(modeAdapter);
         spMode.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
             public void onItemSelected(AdapterView<?> p, View v, int pos, long id) { refreshDevices(); }
@@ -603,8 +956,8 @@ public class MainActivity extends Activity implements HostCore.Sink {
 
         spDevice = new Spinner(this);
         spDevice.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        spDevice.setBackgroundColor(Color.parseColor("#1E2630"));
-        deviceAdapter = new DarkAdapter(this, new ArrayList<String>(), Color.parseColor("#CFD8DC"));
+        spDevice.setBackgroundColor(c(0xFF1E2630));
+        deviceAdapter = new DarkAdapter(this, new ArrayList<String>(), c(0xFFCFD8DC));
         spDevice.setAdapter(deviceAdapter);
         rowDev.addView(spDevice);
 
@@ -627,7 +980,7 @@ public class MainActivity extends Activity implements HostCore.Sink {
         rowBtn.setPadding(0, dp(10), 0, 0);
 
         btnStart = makeButton("启动主机");
-        btnStart.setTextColor(Color.parseColor("#66BB6A"));
+        btnStart.setTextColor(c(0xFF66BB6A));
         btnStart.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         btnStart.setOnClickListener(new View.OnClickListener() {
             public void onClick(View v) { doStart(); }
@@ -635,7 +988,7 @@ public class MainActivity extends Activity implements HostCore.Sink {
         rowBtn.addView(btnStart);
 
         btnStop = makeButton("停止");
-        btnStop.setTextColor(Color.parseColor("#EF5350"));
+        btnStop.setTextColor(c(0xFFEF5350));
         btnStop.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         btnStop.setOnClickListener(new View.OnClickListener() {
             public void onClick(View v) {
@@ -733,7 +1086,7 @@ public class MainActivity extends Activity implements HostCore.Sink {
         // APRS 状态（运行中才显示）
         tvAprsState = new TextView(this);
         tvAprsState.setTextSize(11);
-        tvAprsState.setTextColor(Color.parseColor("#9CCC65"));
+        tvAprsState.setTextColor(c(0xFF9CCC65));
         tvAprsState.setPadding(dp(2), dp(4), dp(2), 0);
         tvAprsState.setVisibility(View.GONE);
 
@@ -749,7 +1102,7 @@ public class MainActivity extends Activity implements HostCore.Sink {
 
         TextView rcTitle = new TextView(this);
         rcTitle.setText("最近通联");
-        rcTitle.setTextColor(Color.parseColor("#7C8B9A"));
+        rcTitle.setTextColor(c(0xFF7C8B9A));
         rcTitle.setTextSize(11);
         cardCall.addView(rcTitle);
 
@@ -764,13 +1117,13 @@ public class MainActivity extends Activity implements HostCore.Sink {
 
         TextView tagPrev = new TextView(this);
         tagPrev.setText("上一条");
-        tagPrev.setTextColor(Color.parseColor("#607D8B"));
+        tagPrev.setTextColor(c(0xFF607D8B));
         tagPrev.setTextSize(10);
         colPrev.addView(tagPrev);
 
         tvRc2Call = new TextView(this);
         tvRc2Call.setText("—");
-        tvRc2Call.setTextColor(Color.parseColor("#607D8B"));
+        tvRc2Call.setTextColor(c(0xFF607D8B));
         tvRc2Call.setTextSize(18);
         tvRc2Call.setTypeface(Typeface.DEFAULT_BOLD);
         tvRc2Call.setPadding(0, dp(2), 0, 0);
@@ -778,19 +1131,19 @@ public class MainActivity extends Activity implements HostCore.Sink {
 
         tvRc2Id = new TextView(this);
         tvRc2Id.setText("ID —");
-        tvRc2Id.setTextColor(Color.parseColor("#4FC3F7"));
+        tvRc2Id.setTextColor(c(0xFF4FC3F7));
         tvRc2Id.setTextSize(11);
         colPrev.addView(tvRc2Id);
 
         tvRc2Where = new TextView(this);
         tvRc2Where.setText("城市 —");
-        tvRc2Where.setTextColor(Color.parseColor("#B0BEC5"));
+        tvRc2Where.setTextColor(c(0xFFB0BEC5));
         tvRc2Where.setTextSize(11);
         colPrev.addView(tvRc2Where);
 
         tvRc2Meta = new TextView(this);
         tvRc2Meta.setText("还没有上一条");
-        tvRc2Meta.setTextColor(Color.parseColor("#607D8B"));
+        tvRc2Meta.setTextColor(c(0xFF607D8B));
         tvRc2Meta.setTextSize(10);
         tvRc2Meta.setPadding(0, dp(3), 0, 0);
         colPrev.addView(tvRc2Meta);
@@ -799,7 +1152,7 @@ public class MainActivity extends Activity implements HostCore.Sink {
         LinearLayout.LayoutParams lpDiv = new LinearLayout.LayoutParams(dp(1), ViewGroup.LayoutParams.MATCH_PARENT);
         lpDiv.setMargins(dp(10), dp(2), dp(12), dp(2));
         rcDiv.setLayoutParams(lpDiv);
-        rcDiv.setBackgroundColor(Color.parseColor("#2B3644"));
+        rcDiv.setBackgroundColor(c(0xFF2B3644));
 
         // 右栏：最近一条
         LinearLayout colNow = new LinearLayout(this);
@@ -808,13 +1161,13 @@ public class MainActivity extends Activity implements HostCore.Sink {
 
         TextView tagNow = new TextView(this);
         tagNow.setText("最近");
-        tagNow.setTextColor(Color.parseColor("#4FC3F7"));
+        tagNow.setTextColor(c(0xFF4FC3F7));
         tagNow.setTextSize(10);
         colNow.addView(tagNow);
 
         tvRcCall = new TextView(this);
         tvRcCall.setText("—");
-        tvRcCall.setTextColor(Color.parseColor("#E6EDF3"));
+        tvRcCall.setTextColor(c(0xFFE6EDF3));
         tvRcCall.setTextSize(24);
         tvRcCall.setTypeface(Typeface.DEFAULT_BOLD);
         tvRcCall.setPadding(0, dp(2), 0, 0);
@@ -822,25 +1175,25 @@ public class MainActivity extends Activity implements HostCore.Sink {
 
         tvRcId = new TextView(this);
         tvRcId.setText("DMR ID —");
-        tvRcId.setTextColor(Color.parseColor("#4FC3F7"));
+        tvRcId.setTextColor(c(0xFF4FC3F7));
         tvRcId.setTextSize(12);
         colNow.addView(tvRcId);
 
         tvRcWhere = new TextView(this);
         tvRcWhere.setText("城市 —");
-        tvRcWhere.setTextColor(Color.parseColor("#B0BEC5"));
+        tvRcWhere.setTextColor(c(0xFFB0BEC5));
         tvRcWhere.setTextSize(12);
         colNow.addView(tvRcWhere);
 
         tvRcPos = new TextView(this);
         tvRcPos.setText("位置 —");
-        tvRcPos.setTextColor(Color.parseColor("#8FA3B0"));
+        tvRcPos.setTextColor(c(0xFF8FA3B0));
         tvRcPos.setTextSize(11);
         colNow.addView(tvRcPos);
 
         tvRcMeta = new TextView(this);
         tvRcMeta.setText("等待接收…");
-        tvRcMeta.setTextColor(Color.parseColor("#607D8B"));
+        tvRcMeta.setTextColor(c(0xFF607D8B));
         tvRcMeta.setTextSize(10);
         tvRcMeta.setPadding(0, dp(3), 0, 0);
         colNow.addView(tvRcMeta);
@@ -865,7 +1218,7 @@ public class MainActivity extends Activity implements HostCore.Sink {
         // 日志本体常驻在「运行日志」卡里，点「放大」再进二级菜单
         tvLog = new TextView(this);
         tvLog.setTextSize(11);
-        tvLog.setTextColor(Color.parseColor("#9CCC65"));
+        tvLog.setTextColor(c(0xFF9CCC65));
         tvLog.setTypeface(Typeface.MONOSPACE);
         tvLog.setPadding(dp(8), dp(8), dp(8), dp(8));
         tvLog.setMovementMethod(new ScrollingMovementMethod());
@@ -886,7 +1239,7 @@ public class MainActivity extends Activity implements HostCore.Sink {
 
         TextView lgTitle = new TextView(this);
         lgTitle.setText("运行日志");
-        lgTitle.setTextColor(Color.parseColor("#7C8B9A"));
+        lgTitle.setTextColor(c(0xFF7C8B9A));
         lgTitle.setTextSize(11);
         lgTitle.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         logHead.addView(lgTitle);
@@ -916,7 +1269,7 @@ public class MainActivity extends Activity implements HostCore.Sink {
         cardLog.addView(logHead);
 
         logHost = new android.widget.FrameLayout(this);
-        logHost.setBackgroundColor(Color.parseColor("#0B0F14"));
+        logHost.setBackgroundColor(c(0xFF0B0F14));
         logHost.setLayoutParams(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
         logHost.addView(tvLog, new android.widget.FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
@@ -924,7 +1277,7 @@ public class MainActivity extends Activity implements HostCore.Sink {
 
         TextView tip = new TextView(this);
         tip.setText("提示：点「自动识别」会自动挑出 MMDVM 设备（蓝牙按名字匹配，USB 认 CH340/CP210x/FTDI 芯片）。蓝牙模式先在系统里配对热点板；USB 模式用 OTG 线接板子并允许授权。运行中可直接锁屏，通知栏可停止。");
-        tip.setTextColor(Color.parseColor("#78909C"));
+        tip.setTextColor(c(0xFF78909C));
         tip.setTextSize(11);
         tip.setPadding(0, dp(8), 0, 0);
 
@@ -964,17 +1317,78 @@ public class MainActivity extends Activity implements HostCore.Sink {
             root.addView(tip);
         }
 
-        return root;
+        if (!materialOn()) { wpView = null; return root; }
+
+        // 材质模式：底铺壁纸，再把半透明的界面叠上去
+        android.widget.FrameLayout wrap = new android.widget.FrameLayout(this);
+        wrap.setBackgroundColor(PAL[palIdx][R_BG]);
+        android.widget.ImageView wp = new android.widget.ImageView(this);
+        wpView = wp;
+        wp.setScaleType(android.widget.ImageView.ScaleType.CENTER_CROP);
+        try {
+            wp.setImageBitmap(android.graphics.BitmapFactory.decodeStream(
+                    getAssets().open("wp_" + PAL_KEYS[palIdx] + ".jpg")));
+        } catch (Throwable t) {
+            wp.setVisibility(View.GONE);
+        }
+        wp.setAlpha(bgOpacity);
+        wrap.addView(wp, new android.widget.FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        wrap.addView(root, new android.widget.FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        return wrap;
+    }
+
+    /** 换配色后同步换掉材质壁纸 */
+    private void loadWallpaper() {
+        if (wpView == null) return;
+        try {
+            wpView.setImageBitmap(android.graphics.BitmapFactory.decodeStream(
+                    getAssets().open("wp_" + PAL_KEYS[palIdx] + ".jpg")));
+            wpView.setVisibility(View.VISIBLE);
+        } catch (Throwable t) {
+            wpView.setVisibility(View.GONE);
+        }
+        wpView.setAlpha(bgOpacity);
     }
 
     private android.graphics.drawable.GradientDrawable makeCardBg(String fill, String stroke) {
         android.graphics.drawable.GradientDrawable g = new android.graphics.drawable.GradientDrawable();
-        g.setColor(Color.parseColor(fill));
-        g.setCornerRadius(dp(10));
+        g.setColor(hx(fill));
+        g.setCornerRadius(rdp(10));
         if (stroke != null) {
-            g.setStroke(dp(1), Color.parseColor(stroke));
+            g.setStroke(dp(1), hx(stroke));
         }
         return g;
+    }
+
+    /** 圆角底色（传已翻译过的色值，给运行时拼装的控件用） */
+    private android.graphics.drawable.GradientDrawable roundBg(int fill, int radiusDp, int stroke) {
+        android.graphics.drawable.GradientDrawable g = new android.graphics.drawable.GradientDrawable();
+        g.setColor(fill);
+        g.setCornerRadius(rdp(radiusDp));
+        if (stroke != 0) g.setStroke(dp(1), stroke);
+        return g;
+    }
+
+    /** 系统弹窗默认灰底，统一换成当前配色的卡片底再显示；标题和按钮也跟着配色走 */
+    private void showDark(AlertDialog d) {
+        d.show();
+        if (d.getWindow() == null) return;
+        d.getWindow().setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(c(0xFF12161C)));
+        try {
+            android.view.View t = d.getWindow().getDecorView().findViewById(
+                    getResources().getIdentifier("alertTitle", "id", "android"));
+            if (t instanceof TextView) ((TextView) t).setTextColor(c(0xFFE6EDF3));
+            android.view.View m = d.findViewById(android.R.id.message);
+            if (m instanceof TextView) ((TextView) m).setTextColor(c(0xFFCFD8DC));
+            if (d.getButton(AlertDialog.BUTTON_POSITIVE) != null)
+                d.getButton(AlertDialog.BUTTON_POSITIVE).setTextColor(c(0xFF4FC3F7));
+            if (d.getButton(AlertDialog.BUTTON_NEUTRAL) != null)
+                d.getButton(AlertDialog.BUTTON_NEUTRAL).setTextColor(c(0xFF8899AA));
+            if (d.getButton(AlertDialog.BUTTON_NEGATIVE) != null)
+                d.getButton(AlertDialog.BUTTON_NEGATIVE).setTextColor(c(0xFF8899AA));
+        } catch (Throwable ignored) { }
     }
 
     /** 日志二级菜单：全屏弹窗里看日志、复制、清屏 */
@@ -990,7 +1404,7 @@ public class MainActivity extends Activity implements HostCore.Sink {
         box.setOrientation(LinearLayout.VERTICAL);
 
         ScrollView sv = new ScrollView(this);
-        sv.setBackgroundColor(Color.parseColor("#0B0F14"));
+        sv.setBackgroundColor(c(0xFF0B0F14));
         sv.addView(tvLog, new android.widget.FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         int h = (int) (getResources().getDisplayMetrics().heightPixels * 0.62);
@@ -1039,7 +1453,7 @@ public class MainActivity extends Activity implements HostCore.Sink {
                 }
             }
         });
-        dlg.show();
+        showDark(dlg);
     }
 
     /** 卡片标题栏上的小按钮 */
@@ -1048,8 +1462,8 @@ public class MainActivity extends Activity implements HostCore.Sink {
         b.setText(text);
         b.setAllCaps(false);
         b.setTextSize(10);
-        b.setTextColor(Color.parseColor("#CFD8DC"));
-        b.setBackgroundColor(Color.parseColor("#1E2630"));
+        b.setTextColor(c(0xFFCFD8DC));
+        b.setBackgroundColor(c(0xFF1E2630));
         b.setPadding(dp(8), 0, dp(8), 0);
         b.setMinWidth(0);
         b.setMinimumWidth(0);
@@ -1067,8 +1481,8 @@ public class MainActivity extends Activity implements HostCore.Sink {
         b.setText(text);
         b.setAllCaps(false);
         b.setTextSize(14);
-        b.setTextColor(Color.parseColor("#CFD8DC"));
-        b.setBackgroundColor(Color.parseColor("#1E2630"));
+        b.setTextColor(c(0xFFCFD8DC));
+        b.setBackgroundColor(c(0xFF1E2630));
         return b;
     }
 
@@ -1081,10 +1495,10 @@ public class MainActivity extends Activity implements HostCore.Sink {
         v.setTypeface(Typeface.DEFAULT_BOLD);
         v.setGravity(Gravity.CENTER);
         v.setPadding(dp(8), dp(7), dp(8), dp(7));
-        v.setTextColor(Color.parseColor("#78909C"));
+        v.setTextColor(c(0xFF78909C));
         GradientDrawable g = new GradientDrawable();
-        g.setCornerRadius(dp(7));
-        g.setColor(Color.parseColor("#1B2129"));
+        g.setCornerRadius(rdp(7));
+        g.setColor(c(0xFF1B2129));
         v.setBackground(g);
         return v;
     }
@@ -1110,26 +1524,35 @@ public class MainActivity extends Activity implements HostCore.Sink {
     private void paintChip(TextView v, String name, boolean on, double sec, boolean rx) {
         String accent = rx ? "#66BB6A" : "#EF5350";
         GradientDrawable g = new GradientDrawable();
-        g.setCornerRadius(dp(7));
+        g.setCornerRadius(rdp(7));
         if (on) {
-            g.setColor(Color.parseColor(rx ? "#14321F" : "#3A1414"));
-            g.setStroke(dp(1), Color.parseColor(accent));
+            g.setColor(rx ? c(0xFF14321F) : c(0xFF3A1414));
+            g.setStroke(dp(1), hx(accent));
         } else {
-            g.setColor(Color.parseColor("#1B2129"));
+            g.setColor(c(0xFF1B2129));
         }
         v.setBackground(g);
-        v.setTextColor(Color.parseColor(on ? accent : "#78909C"));
+        v.setTextColor(on ? hx(accent) : c(0xFF78909C));
         v.setText(on ? (name + String.format("  %.1f 秒", sec)) : (name + "  空闲"));
     }
 
     /** 从主机日志判断收发：射频语音=接收，网络语音下发=发射 */
     private void trackActivity(String line) {
-        if (line.indexOf("received RF voice header") >= 0) { setActivity(true, true); return; }
+        // 起：语音头 / 迟到入会（同一段通话中途重进也会来一条）
+        if (line.indexOf("received RF voice header") >= 0
+                || line.indexOf("received RF late entry") >= 0) { setActivity(true, true); return; }
         if (line.indexOf("received network voice header") >= 0
                 || line.indexOf("received network late entry") >= 0) { setActivity(false, true); return; }
+        // 止：正常结束、丢包中断、用户超时、看门狗超时、数据结束——MMDVMHost 每条都必打，
+        // 所以不能靠「8 秒没动就熄灭」，21 秒的长话会被腰斩
+        if (line.indexOf("RF end of voice transmission") >= 0
+                || line.indexOf("RF voice transmission lost") >= 0
+                || line.indexOf("RF user has timed out") >= 0
+                || line.indexOf("ended RF data transmission") >= 0) { setActivity(true, false); }
         if (line.indexOf("network end of voice transmission") >= 0
-                || line.indexOf("network watchdog has expired") >= 0) { setActivity(false, false); return; }
-        if (line.indexOf("end of voice transmission") >= 0 && line.indexOf("RF") >= 0) { setActivity(true, false); }
+                || line.indexOf("network watchdog has expired") >= 0
+                || line.indexOf("network user has timed out") >= 0
+                || line.indexOf("ended network data transmission") >= 0) { setActivity(false, false); }
     }
 
     // ---------- 最近通联（呼号 / ID / 城市 / 位置） ----------
@@ -1248,7 +1671,7 @@ public class MainActivity extends Activity implements HostCore.Sink {
         if (vCall == null) return;
         String name = call == null ? "" : call;
         vCall.setText(name.length() > 0 ? name : "—");
-        vCall.setTextColor(Color.parseColor(name.length() > 0 ? "#E6EDF3" : "#607D8B"));
+        vCall.setTextColor(name.length() > 0 ? c(0xFFE6EDF3) : c(0xFF607D8B));
         vCall.setTextSize(callSp);
 
         String[] f = name.length() > 0 ? IdsLookup.find(name) : null;
@@ -1671,30 +2094,30 @@ public class MainActivity extends Activity implements HostCore.Sink {
         etFilter.setHint("筛选：中国 / 46 / master");
         etFilter.setSingleLine(true);
         etFilter.setTextSize(13);
-        etFilter.setTextColor(Color.parseColor("#CFD8DC"));
-        etFilter.setHintTextColor(Color.parseColor("#607D8B"));
-        etFilter.setBackgroundColor(Color.parseColor("#0B0F14"));
+        etFilter.setTextColor(c(0xFFCFD8DC));
+        etFilter.setHintTextColor(c(0xFF607D8B));
+        etFilter.setBackgroundColor(c(0xFF0B0F14));
         etFilter.setPadding(dp(8), dp(6), dp(8), dp(6));
         box.addView(etFilter);
 
         final CheckBox cbOnline = new CheckBox(this);
         cbOnline.setText("只看在线");
         cbOnline.setTextSize(13);
-        cbOnline.setTextColor(Color.parseColor("#CFD8DC"));
+        cbOnline.setTextColor(c(0xFFCFD8DC));
         box.addView(cbOnline);
 
         final TextView tvStat = new TextView(this);
         tvStat.setTextSize(11);
-        tvStat.setTextColor(Color.parseColor("#78909C"));
+        tvStat.setTextColor(c(0xFF78909C));
         tvStat.setText(DataTools.currentMaster(iniFile()) + "   共 " + all.size() + " 台");
         tvStat.setPadding(0, dp(2), 0, dp(4));
         box.addView(tvStat);
 
-        final DarkAdapter ad = new DarkAdapter(this, shown, Color.parseColor("#CFD8DC"));
+        final DarkAdapter ad = new DarkAdapter(this, shown, c(0xFFCFD8DC));
 
         final ListView lv = new ListView(this);
         lv.setAdapter(ad);
-        lv.setBackgroundColor(Color.parseColor("#0B0F14"));
+        lv.setBackgroundColor(c(0xFF0B0F14));
         int h = (int) (getResources().getDisplayMetrics().heightPixels * 0.40);
         lv.setLayoutParams(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, h));
         box.addView(lv);
@@ -1733,7 +2156,7 @@ public class MainActivity extends Activity implements HostCore.Sink {
         tip.setText("点一行即把它填进 [DMR Network]。检测是对每台做一次 TCP 62031 探测（并发 8、1.5 秒超时）；"
                 + "显示「主机可达」= 域名通但端口连不上，「超时/离线」多为网络或防火墙。探测失败不代表不能用，以日志 Logged into the master 为准。");
         tip.setTextSize(10);
-        tip.setTextColor(Color.parseColor("#78909C"));
+        tip.setTextColor(c(0xFF78909C));
         tip.setPadding(0, dp(6), 0, 0);
         box.addView(tip);
 
@@ -1866,7 +2289,8 @@ public class MainActivity extends Activity implements HostCore.Sink {
                 .setTitle("Brandmeister 服务器")
                 .setView(box)
                 .setPositiveButton("关闭", null)
-                .show();
+                .create();
+        showDark(dlg);
         try {
             dlg.getWindow().setLayout((int) (getResources().getDisplayMetrics().widthPixels * 0.95),
                     ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -1949,9 +2373,9 @@ public class MainActivity extends Activity implements HostCore.Sink {
         et.setSingleLine(true);
         et.setText(value == null ? "" : value);
         et.setTextSize(13);
-        et.setTextColor(Color.parseColor("#CFD8DC"));
-        et.setHintTextColor(Color.parseColor("#607D8B"));
-        et.setBackgroundColor(Color.parseColor("#0B0F14"));
+        et.setTextColor(c(0xFFCFD8DC));
+        et.setHintTextColor(c(0xFF607D8B));
+        et.setBackgroundColor(c(0xFF0B0F14));
         et.setPadding(dp(8), dp(6), dp(8), dp(6));
         box.addView(et);
         return et;
@@ -2050,7 +2474,7 @@ public class MainActivity extends Activity implements HostCore.Sink {
 
         final TextView tvInfo = new TextView(this);
         tvInfo.setTextSize(12);
-        tvInfo.setTextColor(Color.parseColor("#CFD8DC"));
+        tvInfo.setTextColor(c(0xFFCFD8DC));
         tvInfo.setText(DataTools.idsInfo(getFilesDir()));
         box.addView(tvInfo);
 
@@ -2059,12 +2483,12 @@ public class MainActivity extends Activity implements HostCore.Sink {
                 + "首次用到时自动从发布页下载约 4.2 MB，日志里能看到进度；没有网络时只影响「城市」显示，主机照常运行）。\n"
                 + "这页的「下载更新」是从 database.radioid.net/static/user.csv（约 17 MB）重新裁一份 DMRIds.dat 给 MMDVMHost 用，更新完要重启主机才生效。");
         tip.setTextSize(10);
-        tip.setTextColor(Color.parseColor("#78909C"));
+        tip.setTextColor(c(0xFF78909C));
         tip.setPadding(0, dp(6), 0, dp(8));
         box.addView(tip);
 
         final Button bUp = makeButton("下载更新呼号库");
-        bUp.setTextColor(Color.parseColor("#4FC3F7"));
+        bUp.setTextColor(c(0xFF4FC3F7));
         box.addView(bUp);
 
         bUp.setOnClickListener(new View.OnClickListener() {
@@ -2108,11 +2532,11 @@ public class MainActivity extends Activity implements HostCore.Sink {
             }
         });
 
-        new AlertDialog.Builder(this)
+        showDark(new AlertDialog.Builder(this)
                 .setTitle("呼号库（DMRIds.dat）")
                 .setView(box)
                 .setPositiveButton("关闭", null)
-                .show();
+                .create());
     }
 
     // ---------- 配置编辑 ----------
@@ -2218,7 +2642,7 @@ public class MainActivity extends Activity implements HostCore.Sink {
         TextView lb = new TextView(this);
         lb.setText(label);
         lb.setTextSize(12);
-        lb.setTextColor(Color.parseColor("#78909C"));
+        lb.setTextColor(c(0xFF78909C));
         lb.setPadding(0, dp(8), 0, dp(2));
         box.addView(lb);
 
@@ -2227,9 +2651,9 @@ public class MainActivity extends Activity implements HostCore.Sink {
         et.setHint(hint);
         et.setSingleLine(true);
         et.setTextSize(14);
-        et.setTextColor(Color.parseColor("#CFD8DC"));
-        et.setHintTextColor(Color.parseColor("#546E7A"));
-        et.setBackgroundColor(Color.parseColor("#0B0F14"));
+        et.setTextColor(c(0xFFCFD8DC));
+        et.setHintTextColor(c(0xFF546E7A));
+        et.setBackgroundColor(c(0xFF0B0F14));
         et.setPadding(dp(8), dp(6), dp(8), dp(6));
         if (password) et.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
         box.addView(et);
@@ -2460,7 +2884,7 @@ public class MainActivity extends Activity implements HostCore.Sink {
         final CheckBox cbEnable = new CheckBox(this);
         cbEnable.setText("启用 APRS-IS 上传");
         cbEnable.setTextSize(13);
-        cbEnable.setTextColor(Color.parseColor("#CFD8DC"));
+        cbEnable.setTextColor(c(0xFFCFD8DC));
         cbEnable.setChecked("1".equals(iniGet(lines, "APRS", "Enable")));
         box.addView(cbEnable);
 
@@ -2496,7 +2920,7 @@ public class MainActivity extends Activity implements HostCore.Sink {
         TextView lbSrc = new TextView(this);
         lbSrc.setText("位置来源");
         lbSrc.setTextSize(12);
-        lbSrc.setTextColor(Color.parseColor("#78909C"));
+        lbSrc.setTextColor(c(0xFF78909C));
         lbSrc.setPadding(0, dp(8), 0, dp(2));
         box.addView(lbSrc);
 
@@ -2504,17 +2928,17 @@ public class MainActivity extends Activity implements HostCore.Sink {
         List<String> srcNames = new ArrayList<String>();
         srcNames.add("固定坐标（手填经纬度）");
         srcNames.add("系统定位（GPS）");
-        DarkAdapter srcAd = new DarkAdapter(this, srcNames, Color.parseColor("#CFD8DC"));
+        DarkAdapter srcAd = new DarkAdapter(this, srcNames, c(0xFFCFD8DC));
         srcAd.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
         spSrc.setAdapter(srcAd);
-        spSrc.setBackgroundColor(Color.parseColor("#0B0F14"));
+        spSrc.setBackgroundColor(c(0xFF0B0F14));
         spSrc.setSelection("gps".equalsIgnoreCase(iniGet(lines, "APRS", "Source")) ? 1 : 0);
         box.addView(spSrc);
 
         final CheckBox cbQso = new CheckBox(this);
         cbQso.setText("通联时也上传摘要（>RX 呼号 TG RF/NET）");
         cbQso.setTextSize(12);
-        cbQso.setTextColor(Color.parseColor("#CFD8DC"));
+        cbQso.setTextColor(c(0xFFCFD8DC));
         cbQso.setChecked(!"0".equals(iniGet(lines, "APRS", "Qso")));
         box.addView(cbQso);
 
@@ -2559,15 +2983,15 @@ public class MainActivity extends Activity implements HostCore.Sink {
         TextView lbLog = new TextView(this);
         lbLog.setText("APRS 日志");
         lbLog.setTextSize(11);
-        lbLog.setTextColor(Color.parseColor("#78909C"));
+        lbLog.setTextColor(c(0xFF78909C));
         lbLog.setPadding(0, dp(10), 0, dp(2));
         box.addView(lbLog);
 
         aprsLogView = new TextView(this);
         aprsLogView.setTextSize(10);
-        aprsLogView.setTextColor(Color.parseColor("#9CCC65"));
+        aprsLogView.setTextColor(c(0xFF9CCC65));
         aprsLogView.setTypeface(android.graphics.Typeface.MONOSPACE);
-        aprsLogView.setBackgroundColor(Color.parseColor("#0B0F14"));
+        aprsLogView.setBackgroundColor(c(0xFF0B0F14));
         aprsLogView.setPadding(dp(6), dp(6), dp(6), dp(6));
         aprsLogView.setText(aprsLogBuf.toString());
         ScrollView logSv = new ScrollView(this);
@@ -2617,7 +3041,7 @@ public class MainActivity extends Activity implements HostCore.Sink {
         dlg.setOnDismissListener(new DialogInterface.OnDismissListener() {
             public void onDismiss(DialogInterface d) { aprsLogView = null; }
         });
-        dlg.show();
+        showDark(dlg);
     }
 
     private boolean saveAprsForm(EditText etHost, EditText etPort, EditText etCall, EditText etPass,
@@ -2680,11 +3104,11 @@ public class MainActivity extends Activity implements HostCore.Sink {
 
     private void openAbout() {
         ScrollView sv = new ScrollView(this);
-        sv.setBackgroundColor(Color.parseColor("#0E1116"));
+        sv.setBackgroundColor(c(0xFF0E1116));
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
         box.setPadding(dp(12), dp(12), dp(12), dp(6));
-        box.setBackgroundColor(Color.parseColor("#0E1116"));
+        box.setBackgroundColor(c(0xFF0E1116));
         sv.addView(box);
 
         // ---- 1. 版本 ----
@@ -2756,7 +3180,7 @@ public class MainActivity extends Activity implements HostCore.Sink {
         GradientDrawable d = new GradientDrawable();
         d.setShape(GradientDrawable.RECTANGLE);
         d.setColor(fill);
-        d.setCornerRadius(dp(radiusDp));
+        d.setCornerRadius(rdp(radiusDp));
         if (stroke != 0) d.setStroke(1, stroke);
         return d;
     }
@@ -2823,7 +3247,7 @@ public class MainActivity extends Activity implements HostCore.Sink {
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
         box.setGravity(Gravity.CENTER_HORIZONTAL);
-        box.setBackgroundColor(Color.parseColor("#141A22"));
+        box.setBackgroundColor(c(0xFF141A22));
         box.setPadding(dp(16), dp(14), dp(16), dp(4));
         boolean ok = false;
         try {
@@ -3168,6 +3592,13 @@ public class MainActivity extends Activity implements HostCore.Sink {
         box.setOrientation(LinearLayout.VERTICAL);
         box.setPadding(dp(16), dp(8), dp(16), dp(8));
 
+        // 顶部先放界面配色（跟 PC 面板一样在配置页顶部），下面才是表单
+        LinearLayout palWrap = new LinearLayout(this);
+        palWrap.setOrientation(LinearLayout.VERTICAL);
+        palWrap.setPadding(0, 0, 0, dp(10));
+        palWrap.addView(paletteCard());
+        box.addView(palWrap);
+
         final android.content.SharedPreferences cfg = getSharedPreferences("cfg", MODE_PRIVATE);
         String idBase = cfg.getString("dmr_base", "");
         if (idBase.length() == 0) idBase = iniGet(lines, "General", "Id");
@@ -3177,7 +3608,7 @@ public class MainActivity extends Activity implements HostCore.Sink {
         TextView idTip = new TextView(this);
         idTip.setText("照抄 Brandmeister 自助页里的 DMR ID，位数必须完全一致：多一位或少一位都会登录失败（日志里表现为 Login to the master has failed）。后缀不用填在这里，下面单独选。");
         idTip.setTextSize(11);
-        idTip.setTextColor(Color.parseColor("#78909C"));
+        idTip.setTextColor(c(0xFF78909C));
         idTip.setPadding(0, 0, 0, dp(8));
         box.addView(idTip);
 
@@ -3185,17 +3616,19 @@ public class MainActivity extends Activity implements HostCore.Sink {
         TextView lbSuf = new TextView(this);
         lbSuf.setText("BM 账户后缀");
         lbSuf.setTextSize(12);
-        lbSuf.setTextColor(Color.parseColor("#78909C"));
+        lbSuf.setTextColor(c(0xFF78909C));
         lbSuf.setPadding(0, dp(6), 0, dp(2));
         box.addView(lbSuf);
 
         final java.util.List<String> sufNames = new ArrayList<String>();
-        sufNames.add("00 · 不用后缀（只此一台）");
-        for (int i = 1; i <= 9; i++) sufNames.add(String.format("%02d", i));
-        String curSuf = cfg.getString("bm_suffix", "00");
+        sufNames.add("无（不加后缀）");
+        for (int i = 0; i <= 99; i++) sufNames.add(String.format("%02d", i));
+        String curSuf = cfg.getString("bm_suffix", "none");
         int sufSel = 0;
-        try { sufSel = Integer.parseInt(curSuf); } catch (Throwable ignored) { sufSel = 0; }
-        if (sufSel < 0 || sufSel > 99) sufSel = 0;
+        if (curSuf != null && curSuf.length() > 0 && !"none".equalsIgnoreCase(curSuf)) {
+            try { sufSel = Integer.parseInt(curSuf) + 1; } catch (Throwable ignored) { sufSel = 0; }
+        }
+        if (sufSel < 0 || sufSel > 100) sufSel = 0;
 
         final Spinner spSuf = new Spinner(this);
         ArrayAdapter<String> sufAd = new ArrayAdapter<String>(this,
@@ -3203,7 +3636,7 @@ public class MainActivity extends Activity implements HostCore.Sink {
             @Override
             public View getView(int position, View convertView, android.view.ViewGroup parent) {
                 TextView tv = (TextView) super.getView(position, convertView, parent);
-                tv.setTextColor(Color.parseColor("#CFD8DC"));
+                tv.setTextColor(c(0xFFCFD8DC));
                 tv.setTextSize(13);
                 return tv;
             }
@@ -3211,22 +3644,22 @@ public class MainActivity extends Activity implements HostCore.Sink {
             @Override
             public View getDropDownView(int position, View convertView, android.view.ViewGroup parent) {
                 TextView tv = (TextView) super.getDropDownView(position, convertView, parent);
-                tv.setTextColor(Color.parseColor("#CFD8DC"));
+                tv.setTextColor(c(0xFFCFD8DC));
                 tv.setTextSize(13);
-                tv.setBackgroundColor(Color.parseColor("#141A22"));
+                tv.setBackgroundColor(c(0xFF141A22));
                 tv.setPadding(dp(10), dp(10), dp(10), dp(10));
                 return tv;
             }
         };
         sufAd.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
         spSuf.setAdapter(sufAd);
-        spSuf.setBackgroundColor(Color.parseColor("#0B0F14"));
+        spSuf.setBackgroundColor(c(0xFF0B0F14));
         spSuf.setSelection(sufSel);
         box.addView(spSuf);
 
         final TextView sufTip = new TextView(this);
         sufTip.setTextSize(11);
-        sufTip.setTextColor(Color.parseColor("#78909C"));
+        sufTip.setTextColor(c(0xFF78909C));
         sufTip.setPadding(0, dp(2), 0, dp(8));
         box.addView(sufTip);
 
@@ -3234,10 +3667,10 @@ public class MainActivity extends Activity implements HostCore.Sink {
             public void run() {
                 int p = spSuf.getSelectedItemPosition();
                 if (p <= 0) {
-                    sufTip.setText("写入 ini：Id = DMR ID（不加后缀）");
+                    sufTip.setText("写入 ini：Id = DMR ID（不加后缀）。只有一台机在线就选这个。");
                 } else {
-                    sufTip.setText("写入 ini：Id = DMR ID + " + String.format("%02d", p)
-                            + "。第二台中转台选 01、第三台选 02……；每台后缀不同，BM 才允许同一呼号同时在线。10 以上的后缀点「高级」直接改 ini 的 Id。");
+                    sufTip.setText("写入 ini：Id = DMR ID + " + String.format("%02d", p - 1)
+                            + "。同一呼号要多台同时在线时，每台后缀不同（00、01、02……），BM 才认。");
                 }
             }
         };
@@ -3270,7 +3703,7 @@ public class MainActivity extends Activity implements HostCore.Sink {
         TextView lbSrv = new TextView(this);
         lbSrv.setText("主服务器（下拉选）");
         lbSrv.setTextSize(12);
-        lbSrv.setTextColor(Color.parseColor("#78909C"));
+        lbSrv.setTextColor(c(0xFF78909C));
         lbSrv.setPadding(0, dp(8), 0, dp(2));
         box.addView(lbSrv);
 
@@ -3280,7 +3713,7 @@ public class MainActivity extends Activity implements HostCore.Sink {
             @Override
             public View getView(int position, View convertView, android.view.ViewGroup parent) {
                 TextView tv = (TextView) super.getView(position, convertView, parent);
-                tv.setTextColor(Color.parseColor("#CFD8DC"));
+                tv.setTextColor(c(0xFFCFD8DC));
                 tv.setTextSize(13);
                 return tv;
             }
@@ -3288,16 +3721,16 @@ public class MainActivity extends Activity implements HostCore.Sink {
             @Override
             public View getDropDownView(int position, View convertView, android.view.ViewGroup parent) {
                 TextView tv = (TextView) super.getDropDownView(position, convertView, parent);
-                tv.setTextColor(Color.parseColor("#CFD8DC"));
+                tv.setTextColor(c(0xFFCFD8DC));
                 tv.setTextSize(13);
-                tv.setBackgroundColor(Color.parseColor("#141A22"));
+                tv.setBackgroundColor(c(0xFF141A22));
                 tv.setPadding(dp(10), dp(10), dp(10), dp(10));
                 return tv;
             }
         };
         srvAd.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
         spSrv.setAdapter(srvAd);
-        spSrv.setBackgroundColor(Color.parseColor("#0B0F14"));
+        spSrv.setBackgroundColor(c(0xFF0B0F14));
         spSrv.setSelection(sel);
         box.addView(spSrv);
 
@@ -3318,14 +3751,15 @@ public class MainActivity extends Activity implements HostCore.Sink {
         TextView tip = new TextView(this);
         tip.setText("保存后点「启动主机」生效。想改别的参数，点下方「高级」直接编辑 ini。");
         tip.setTextSize(11);
-        tip.setTextColor(Color.parseColor("#78909C"));
+        tip.setTextColor(c(0xFF78909C));
         tip.setPadding(0, dp(10), 0, 0);
         box.addView(tip);
 
         ScrollView sv = new ScrollView(this);
+        sv.setBackgroundColor(c(0xFF12161C));
         sv.addView(box);
 
-        new AlertDialog.Builder(this)
+        AlertDialog bdBasic = new AlertDialog.Builder(this)
                 .setTitle("基本设置")
                 .setView(sv)
                 .setPositiveButton("保存", new DialogInterface.OnClickListener() {
@@ -3344,7 +3778,7 @@ public class MainActivity extends Activity implements HostCore.Sink {
                             return;
                         }
                         int sufPos = spSuf.getSelectedItemPosition();
-                        String suf = sufPos <= 0 ? "" : String.format("%02d", sufPos);
+                        String suf = sufPos <= 0 ? "" : String.format("%02d", sufPos - 1);
                         String fullId = id + suf;
 
                         String srvHost = "";
@@ -3374,7 +3808,7 @@ public class MainActivity extends Activity implements HostCore.Sink {
                                     + (suf.length() == 0 ? "（无后缀）" : "（后缀 " + suf + "）")
                                     + "，服务器 "
                                     + srvHost + ":" + etNetPort.getText().toString().trim());
-                            cfg.edit().putString("dmr_base", id).putString("bm_suffix", suf.length() == 0 ? "00" : suf).apply();
+                            cfg.edit().putString("dmr_base", id).putString("bm_suffix", suf.length() == 0 ? "none" : suf).apply();
                             appendLog("重启主机后生效（先点「停止」再「启动主机」）");
                         } catch (Exception e) {
                             setStatus("保存失败：" + e.getMessage(), "#EF5350");
@@ -3385,7 +3819,9 @@ public class MainActivity extends Activity implements HostCore.Sink {
                     public void onClick(DialogInterface d, int w) { editConfig(); }
                 })
                 .setNegativeButton("取消", null)
-                .show();
+                .create();
+        curCfgDialog = bdBasic;
+        showDark(bdBasic);
     }
 
     private void editConfig() {
@@ -3395,8 +3831,8 @@ public class MainActivity extends Activity implements HostCore.Sink {
         et.setTypeface(Typeface.MONOSPACE);
         et.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
         et.setGravity(Gravity.TOP | Gravity.START);
-        et.setTextColor(Color.parseColor("#CFD8DC"));
-        et.setBackgroundColor(Color.parseColor("#0B0F14"));
+        et.setTextColor(c(0xFFCFD8DC));
+        et.setBackgroundColor(c(0xFF0B0F14));
         et.setPadding(dp(10), dp(10), dp(10), dp(10));
 
         try {
@@ -3586,7 +4022,7 @@ public class MainActivity extends Activity implements HostCore.Sink {
 
     private void setStatus(String text, String color) {
         tvStatus.setText(text);
-        tvStatus.setTextColor(Color.parseColor(color));
+        tvStatus.setTextColor(hx(color));
         // 只有「断链重连中」这种可催的情形才给「立即重试」
         if (btnRetry != null) {
             boolean canRetry = text != null && text.startsWith("断链重连中");

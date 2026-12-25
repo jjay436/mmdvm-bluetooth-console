@@ -1,3 +1,22 @@
+### 收发指示灯改为「结束行驱动」，修 8 秒腰斩（2026-12-25 追加，仍是 1.24）
+
+真机复现：一段 21 秒的语音，指示灯亮 8 秒就自己跳回「空闲」。原因是原来拿「8 秒没有新事件」
+当超时，而 MMDVMHost 一段话只在开头打一条 `voice header`，中途不再打任何行（`DisplayLevel=2`
+下没有逐帧日志），于是长话必然被掐断。
+
+- 手机 `trackActivity()`：改成事件驱动。起 = `received RF voice header` / `received RF late entry`
+  （接收）、`received network voice header` / `received network late entry`（发射）；
+  止 = `RF/network end of voice transmission`、`RF voice transmission lost`、
+  `network watchdog has expired`、`RF/network user has timed out`、`ended RF/network data transmission`。
+  MMDVMHost 每条终止路径都会打日志，所以结束信号一定来
+- 超时只当兜底（丢行时才用）：`actTick` 里 8 秒 → 30 秒
+- PC 面板同一套口径：`HandleLine()` 补 `received RF late entry` 与各类终止行，`Tick()` 8 秒 → 35 秒
+- 顺带修两个连带回归：
+  ① 材质模式下换配色，壁纸层不换图 —— 界面换了色、背景还是上一套，新增 `wpView` 字段 +
+  `loadWallpaper()`，`switchPalette()` 里同步换图；
+  ② `onConfigurationChanged()`（悬浮小窗 / 分屏 / 转屏重建界面）没有重新刷状态栏图标明暗，
+  切回浅色主题时状态栏文字会看不住，补 `applySystemBars()`
+- 真机验证：抓到 16:24 网络语音时「发射 0.9 秒」红卡正常点亮、结束行到即回落空闲
 ### 「关于」页加支持本项目 + 赞助商位（2026-12-25 追加，仍是 1.24）
 
 变现只做「自愿打赏 + 静态赞助位」，不接任何广告 SDK —— 主界面一行没动，也没有新增网络权限用途。
