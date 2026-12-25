@@ -86,11 +86,16 @@ namespace MmDvmPanel
         int _retryCount;
         DateTime _sessionStart = DateTime.MinValue;
         bool _external = false;
+        /// <summary>退避等待中的那个定时器，点「立即重试」要能掐掉</summary>
+        System.Windows.Forms.Timer _retryTimer;
+        /// <summary>主动杀 Host 时，把「为什么杀」带到 Exited 处理里去</summary>
+        string _exitWhy;
 
         // header
         Label _lblSub;
         ComboBox _cboPort;
         Button _btnStartStop;
+        Button _btnRetry;
         Label _lblStateChip;
 
         // status cards
@@ -400,13 +405,28 @@ namespace MmDvmPanel
                     g.FillRectangle(b, 0, 0, _lblStateChip.Width - 1, _lblStateChip.Height - 1);
                 using (var p = new Pen(Theme.Border))
                     g.DrawRectangle(p, 0, 0, _lblStateChip.Width - 1, _lblStateChip.Height - 1);
+                // Paint 事件是在 Label 自己把文字画完之后才触发的，上面这块填充会把字盖掉，
+                // 所以文字必须在这里自己再画一遍（否则芯片永远是个空框）
+                TextRenderer.DrawText(g, _lblStateChip.Text, _lblStateChip.Font,
+                    new Rectangle(0, 0, _lblStateChip.Width, _lblStateChip.Height),
+                    _lblStateChip.ForeColor,
+                    TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
             };
+
+            // 「立即重试」只在断链重连中出现，位置贴着状态芯片左边（芯片宽度会变，这里先给个初值）
+            _btnRetry = Ui.Button("立即重试", Theme.CardAlt, Theme.Amber, 88, 26);
+            _btnRetry.Location = new Point(head.Width - 64 - 96 - 96, 58);
+            _btnRetry.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+            _btnRetry.Font = Theme.Ui(8.5F);
+            _btnRetry.Visible = false;
+            _btnRetry.Click += (s, e) => RetryNow();
 
             head.Controls.Add(lblPort);
             head.Controls.Add(_cboPort);
             head.Controls.Add(btnAuto);
             head.Controls.Add(btnRefresh);
             head.Controls.Add(_btnStartStop);
+            head.Controls.Add(_btnRetry);
             head.Controls.Add(_lblStateChip);
             Controls.Add(head);
         }
@@ -2695,7 +2715,9 @@ namespace MmDvmPanel
                     if (_autoRun)
                     {
                         // 板子掉线、串口被抢、Host 自己崩：都当成可重试，别让面板停在「已停止」等人来点
-                        ScheduleRestart("MMDVMHost 已退出");
+                        string why = _exitWhy;
+                        _exitWhy = null;
+                        ScheduleRestart(why == null ? "MMDVMHost 已退出" : why);
                     }
                     else
                     {
@@ -2727,6 +2749,12 @@ namespace MmDvmPanel
             _autoRun = false;
             _retryCount = 0;
             _sessionStart = DateTime.MinValue;
+            _exitWhy = null;
+            if (_retryTimer != null)
+            {
+                try { _retryTimer.Stop(); _retryTimer.Dispose(); } catch { }
+                _retryTimer = null;
+            }
             try
             {
                 if (_proc != null && !_proc.HasExited) { _proc.Kill(); _proc.WaitForExit(3000); }
@@ -2755,15 +2783,18 @@ namespace MmDvmPanel
             for (int i = 1; i < _retryCount && delay < 60; i++) delay *= 2;
             if (delay > 60) delay = 60;
 
-            SetState("断链重连中（第 " + _retryCount + " 次，" + delay + " 秒后）", Theme.Amber);
+            SetState("断链重连中 · " + ShortWhy(why) + "（第 " + _retryCount + " 次，" + delay + " 秒后）", Theme.Amber);
             _btnStartStop.Text = "停止";
             _btnStartStop.BackColor = Theme.Red;
             Info("自动重连：第 " + _retryCount + " 次，原因=" + why + "，" + delay + " 秒后重启 MMDVMHost（点“停止”可取消）");
 
-            var t = new System.Windows.Forms.Timer { Interval = delay * 1000 };
+            if (_retryTimer != null) { try { _retryTimer.Stop(); _retryTimer.Dispose(); } catch { } }
+            _retryTimer = new System.Windows.Forms.Timer { Interval = delay * 1000 };
+            var t = _retryTimer;
             t.Tick += (ss, ee) =>
             {
                 t.Stop(); t.Dispose();
+                if (_retryTimer == t) _retryTimer = null;
                 if (!_autoRun)
                 {
                     SetState("已停止", Theme.Muted);
@@ -2774,6 +2805,19 @@ namespace MmDvmPanel
                 StartHost();
             };
             t.Start();
+        }
+
+        /// <summary>把原因压成几个字，状态芯片只放得下这个</summary>
+        static string ShortWhy(string why)
+        {
+            if (string.IsNullOrEmpty(why)) return "原因未知";
+            if (why.Contains("板子无应答")) return "板子无应答";
+            if (why.Contains("蓝牙")) return "蓝牙链路断开";
+            if (why.Contains("USB")) return "USB 链路断开";
+            if (why.Contains("串口")) return "串口打不开";
+            if (why.Contains("启动失败")) return "连不上设备";
+            if (why.Contains("已退出")) return "Host 退出";
+            return why.Length > 12 ? why.Substring(0, 12) : why;
         }
 
         void Post(Action a)
@@ -2796,6 +2840,18 @@ namespace MmDvmPanel
         {
             AppendLog(line);
             string text = line;
+
+            // 板子无应答时 MMDVMHost 会先打这句，然后自己重开串口；
+            // 而它的 open() 在 readVersion 失败时把 m_serial 置 NULL，下一轮就对空指针开串口 —— 必崩。
+            // PC 侧的 MMDVMHost.exe 是预编译的，改不了源码，只能在这里抢在崩溃前把它重启掉。
+            if (_autoRun && _proc != null && !_proc.HasExited
+                && text.IndexOf("No reply from the modem for some time", StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                Info("板子无应答：主动重启 MMDVMHost（不等它空指针崩溃）");
+                _exitWhy = "板子无应答（主动重启）";
+                try { _proc.Kill(); } catch { }
+                return;
+            }
 
             if (text.Contains("is starting")) { SetState("启动中…", Theme.Amber); return; }
             if (text.Contains("Opening the MMDVM")) { SetState("连接设备…", Theme.Amber); return; }
@@ -3214,6 +3270,35 @@ namespace MmDvmPanel
             _lblStateChip.ForeColor = color;
             _vState.Text = text;
             _vState.ForeColor = color;
+
+            // 状态文字长短不一（「断链重连中 · 板子无应答（第 1 次，5 秒后）」比「未启动」长得多），
+            // 芯片按量出来的宽度走并靠右对齐，不然长文案会被截掉一半
+            int w = Math.Max(96, TextRenderer.MeasureText(text, _lblStateChip.Font).Width + 18);
+            if (w != _lblStateChip.Width)
+            {
+                _lblStateChip.Width = w;
+                if (_lblStateChip.Parent != null)
+                    _lblStateChip.Left = _lblStateChip.Parent.ClientSize.Width - 64 - w;
+            }
+            if (_btnRetry != null)
+            {
+                _btnRetry.Visible = text != null && text.StartsWith("断链重连中");
+                _btnRetry.Left = _lblStateChip.Left - 8 - _btnRetry.Width;
+            }
+        }
+
+        /// <summary>「立即重试」：把退避等待掐掉，马上重启 MMDVMHost</summary>
+        void RetryNow()
+        {
+            if (!_autoRun) return;
+            if (_retryTimer != null)
+            {
+                _retryTimer.Stop();
+                _retryTimer.Dispose();
+                _retryTimer = null;
+            }
+            Info("点“立即重试”，跳过剩余等待");
+            StartHost();
         }
 
         void SendRemote(string cmd)

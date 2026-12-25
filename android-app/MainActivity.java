@@ -56,6 +56,9 @@ public class MainActivity extends Activity implements HostCore.Sink {
     private static final int REQ_NOTIF = 1002;
 
     private TextView tvStatus;
+    private Button btnRetry;
+    private TextView tvStats;
+    private String statsShown = "";
     private boolean repairHintShown = false;
     private boolean loginHintShown = false;
     private String keepDeviceKey = null;
@@ -79,6 +82,10 @@ public class MainActivity extends Activity implements HostCore.Sink {
     private long rc2At = 0;
     private android.widget.FrameLayout logHost;
     private boolean idsLoading = false;
+    /** 呼号库改为按需下载（包体从 4.74 MB 降到 600 KB 左右），同一次运行只试一遍 */
+    private boolean idsFetchTried = false;
+    private static final String IDS_GZ_URL = "https://github.com/jjay436/mmdvm-bluetooth-console"
+            + "/releases/download/v1.24/ids-detail.dat.gz";
 
     // 日志渲染节流：逐行 setText 会在通话密集时把主线程拖住、间接造成丢帧
     private final StringBuilder logTextBuf = new StringBuilder();
@@ -108,6 +115,10 @@ public class MainActivity extends Activity implements HostCore.Sink {
             if (rxOn && System.currentTimeMillis() - rxAt > 8000) setActivity(true, false);
             if (txOn && System.currentTimeMillis() - txAt > 8000) setActivity(false, false);
             redrawAct();
+            if (tvStats != null) {
+                String s = HostCore.statsLine();
+                if (!s.equals(statsShown)) { statsShown = s; tvStats.setText(s); }
+            }
             if (rcAt > 0) renderRecent();
             if (tvAprsState != null) {
                 if (aprs != null && aprs.isRunning()) {
@@ -179,6 +190,7 @@ public class MainActivity extends Activity implements HostCore.Sink {
         requestNotifPermission();
 
         HostCore.addSink(this);
+        HostCore.loadStats(this);
         String h = HostCore.history();
         if (h.length() > 0) {
             logTextBuf.setLength(0);
@@ -277,12 +289,40 @@ public class MainActivity extends Activity implements HostCore.Sink {
         sub.setPadding(0, dp(2), 0, land ? dp(6) : dp(10));
         col.addView(sub);
 
+        // 状态行：左边状态文字，右边「立即重试」（只在断链重连中出现）
+        LinearLayout rowStatus = new LinearLayout(this);
+        rowStatus.setOrientation(LinearLayout.HORIZONTAL);
+        rowStatus.setGravity(Gravity.CENTER_VERTICAL);
+
         tvStatus = new TextView(this);
         tvStatus.setText("空闲");
         tvStatus.setTextColor(Color.parseColor("#FFB74D"));
         tvStatus.setTextSize(14);
-        tvStatus.setPadding(0, 0, 0, dp(8));
-        col.addView(tvStatus);
+        tvStatus.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        rowStatus.addView(tvStatus);
+
+        btnRetry = makeButton("立即重试");
+        btnRetry.setTextSize(12);
+        btnRetry.setVisibility(View.GONE);
+        btnRetry.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                HostCore.retryNow();
+                setStatus("正在重连…", "#FFB74D");
+            }
+        });
+        rowStatus.addView(btnRetry);
+        col.addView(rowStatus);
+
+        // 今日运行记录：点一下看明细
+        tvStats = new TextView(this);
+        tvStats.setText(HostCore.statsLine());
+        tvStats.setTextColor(Color.parseColor("#78909C"));
+        tvStats.setTextSize(11);
+        tvStats.setPadding(0, dp(1), 0, dp(6));
+        tvStats.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) { openRunStats(); }
+        });
+        col.addView(tvStats);
 
         // 连接方式
         LinearLayout rowMode = new LinearLayout(this);
@@ -1028,7 +1068,10 @@ public class MainActivity extends Activity implements HostCore.Sink {
         new Thread(new Runnable() {
             public void run() {
                 File f = new File(getFilesDir(), IdsLookup.FILE);
-                if (!f.exists() || f.length() < 1024) unpackIdsAsset(f);
+                // 安装包里不再塞 4.4 MB 的呼号库（占包体八成），首次用到时从发布页拉一次
+                if (!f.exists() || f.length() < 1024) {
+                    if (!unpackIdsAsset(f)) fetchIds(f);
+                }
                 IdsLookup.load(getFilesDir());
                 runOnUiThread(new Runnable() {
                     public void run() {
@@ -1040,13 +1083,74 @@ public class MainActivity extends Activity implements HostCore.Sink {
         }).start();
     }
 
-    /** 首次运行把内置的呼号详情解压到 files，省得小白还要先下载 17MB */
-    private void unpackIdsAsset(File dst) {
+    /** 老版本安装包/assets 里还带 gz 时走这里；现在一般没有，返回 false 交给 fetchIds */
+    private boolean unpackIdsAsset(File dst) {
+        java.io.InputStream raw = null;
+        try {
+            raw = getAssets().open("ids-detail.dat.gz");
+        } catch (Throwable noAsset) {
+            return false;
+        }
+        return gunzipTo(raw, dst);
+    }
+
+    /** 从 GitHub 发布页拉 ids-detail.dat.gz（约 4.2 MB，只拉一次），失败就当没呼号库，不影响主机运行 */
+    private void fetchIds(File dst) {
+        if (idsFetchTried || !netOk()) return;
+        idsFetchTried = true;
+        HostCore.log("呼号库不在本地，开始下载（约 4.2 MB，仅首次）…");
+        runOnUiThread(new Runnable() {
+            public void run() { setStatus("正在下载呼号库…", "#FFB74D"); }
+        });
+        java.io.InputStream in = null;
+        java.net.HttpURLConnection c = null;
+        try {
+            java.net.URL u = new java.net.URL(IDS_GZ_URL);
+            c = (java.net.HttpURLConnection) u.openConnection();
+            c.setConnectTimeout(15000);
+            c.setReadTimeout(30000);
+            c.setInstanceFollowRedirects(true);
+            c.connect();
+            int code = c.getResponseCode();
+            if (code != 200) throw new Exception("HTTP " + code);
+            in = new java.io.BufferedInputStream(c.getInputStream(), 1 << 16);
+            boolean ok = gunzipTo(in, dst);
+            HostCore.log(ok ? "呼号库下载完成：" + (dst.length() / 1024) + " KB"
+                    : "呼号库解压失败");
+            runOnUiThread(new Runnable() {
+                public void run() { setStatus("空闲", "#FFB74D"); }
+            });
+        } catch (Throwable t) {
+            HostCore.log("呼号库下载失败：" + t.getClass().getSimpleName()
+                    + (t.getMessage() == null ? "" : " " + t.getMessage())
+                    + "（可以点「呼号库」页里的更新按钮重试）");
+            runOnUiThread(new Runnable() {
+                public void run() { setStatus("空闲", "#FFB74D"); }
+            });
+        } finally {
+            try { if (in != null) in.close(); } catch (Throwable ignored) { }
+            try { if (c != null) c.disconnect(); } catch (Throwable ignored) { }
+        }
+    }
+
+    private boolean netOk() {
+        try {
+            android.net.ConnectivityManager cm = (android.net.ConnectivityManager)
+                    getSystemService(Context.CONNECTIVITY_SERVICE);
+            android.net.NetworkInfo ni = cm.getActiveNetworkInfo();
+            return ni != null && ni.isConnected();
+        } catch (Throwable t) {
+            return true;   // 判断不了就试一次，失败也不影响别的
+        }
+    }
+
+    /** 把 gz 流解到 dst（先写 .tmp 再改名，断电不会留半个文件） */
+    private boolean gunzipTo(java.io.InputStream raw, File dst) {
         java.io.InputStream is = null;
         java.io.OutputStream os = null;
         try {
             is = new java.util.zip.GZIPInputStream(
-                    new java.io.BufferedInputStream(getAssets().open("ids-detail.dat.gz"), 1 << 16), 1 << 16);
+                    new java.io.BufferedInputStream(raw, 1 << 16), 1 << 16);
             File tmp = new File(dst.getParentFile(), dst.getName() + ".tmp");
             os = new java.io.BufferedOutputStream(new java.io.FileOutputStream(tmp), 1 << 16);
             byte[] buf = new byte[1 << 16];
@@ -1055,8 +1159,9 @@ public class MainActivity extends Activity implements HostCore.Sink {
             os.close();
             os = null;
             if (dst.exists()) dst.delete();
-            tmp.renameTo(dst);
+            return tmp.renameTo(dst) && dst.length() > 1024;
         } catch (Throwable ignored) {
+            return false;
         } finally {
             try { if (is != null) is.close(); } catch (Throwable ignored) { }
             try { if (os != null) os.close(); } catch (Throwable ignored) { }
@@ -1065,8 +1170,7 @@ public class MainActivity extends Activity implements HostCore.Sink {
 
     // ---------- 权限 ----------
 
-    private boolean hasBtPermission() {
-        if (Build.VERSION.SDK_INT >= 31) {
+    private boolean hasBtPermission() {        if (Build.VERSION.SDK_INT >= 31) {
             return checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED;
         }
         return true;
@@ -1707,8 +1811,9 @@ public class MainActivity extends Activity implements HostCore.Sink {
         box.addView(tvInfo);
 
         TextView tip = new TextView(this);
-        tip.setText("来源 database.radioid.net/static/user.csv（约 17 MB），下载后自动裁成 MMDVMHost 用的 DMRIds.dat（约 30 万条，只留 ID/呼号/名字）。"
-                + "更新完要重启主机才生效。");
+        tip.setText("城市/姓名来自预置呼号库（ids-detail.dat，约 32 万条，不再打进安装包，"
+                + "首次用到时自动从发布页下载约 4.2 MB，日志里能看到进度；没有网络时只影响「城市」显示，主机照常运行）。\n"
+                + "这页的「下载更新」是从 database.radioid.net/static/user.csv（约 17 MB）重新裁一份 DMRIds.dat 给 MMDVMHost 用，更新完要重启主机才生效。");
         tip.setTextSize(10);
         tip.setTextColor(Color.parseColor("#78909C"));
         tip.setPadding(0, dp(6), 0, dp(8));
@@ -2938,6 +3043,34 @@ public class MainActivity extends Activity implements HostCore.Sink {
     private void setStatus(String text, String color) {
         tvStatus.setText(text);
         tvStatus.setTextColor(Color.parseColor(color));
+        // 只有「断链重连中」这种可催的情形才给「立即重试」
+        if (btnRetry != null) {
+            boolean canRetry = text != null && text.startsWith("断链重连中");
+            btnRetry.setVisibility(canRetry ? View.VISIBLE : View.GONE);
+        }
+    }
+
+    /** 今日运行记录明细 */
+    private void openRunStats() {
+        HostCore.Stats s = HostCore.statsSnapshot();
+        long min = s.onlineMs / 60000L;
+        String on = min < 60 ? (min + " 分钟") : ((min / 60) + " 小时 " + (min % 60) + " 分");
+        StringBuilder sb = new StringBuilder();
+        sb.append("日期：").append(s.day).append("\n");
+        sb.append("重连次数：").append(s.retries).append(" 次\n");
+        sb.append("最长断链：").append(String.format(java.util.Locale.US, "%.1f", s.longestDropMs / 1000.0)).append(" 秒\n");
+        sb.append("原生崩溃：").append(s.crashes).append(" 次\n");
+        sb.append("今日在线：").append(on).append("\n");
+        if (s.lastReason != null && s.lastReason.length() > 0)
+            sb.append("最近一次原因：").append(s.lastReason);
+        new android.app.AlertDialog.Builder(this)
+                .setTitle("今日运行记录")
+                .setMessage(sb.toString())
+                .setPositiveButton("知道了", null)
+                .setNeutralButton("清空", new android.content.DialogInterface.OnClickListener() {
+                    public void onClick(android.content.DialogInterface d, int w) { HostCore.resetStats(MainActivity.this); }
+                })
+                .show();
     }
 
     // ---------- 生命周期 ----------

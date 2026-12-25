@@ -67,6 +67,23 @@ public final class HostCore {
     private static volatile String lastMode, lastBt, lastUsb;
     private static final int RETRY_DELAY_MAX_S = 60;
 
+    // ---------- 运行统计（「今日运行记录」用，落 SharedPreferences 跨进程/重启保留） ----------
+    public static final class Stats {
+        public int retries;
+        public int crashes;
+        public long longestDropMs;
+        public long onlineMs;
+        public String lastReason = "";
+        public String day = "";
+    }
+
+    private static final Stats st = new Stats();
+    private static volatile boolean statsLoaded = false;
+    private static long onlineStartMs = 0;
+    private static long dropStartMs = 0;
+    /** 用户点「立即重试」：让正在退避的那一轮别等了 */
+    private static volatile boolean skipWait = false;
+
     private HostCore() { }
 
     // ---------- 日志与状态 ----------
@@ -124,6 +141,116 @@ public final class HostCore {
 
     public static int retryCount() { return retryCount; }
 
+    /** 「立即重试」：正在退避等待时跳过剩下的秒数，马上重连一次 */
+    public static void retryNow() {
+        if (!autoRetry || !retryScheduled) return;
+        skipWait = true;
+        log("点「立即重试」，跳过剩余等待");
+    }
+
+    // ---------- 运行统计（首页「今日运行记录」） ----------
+
+    private static String today() {
+        return new java.text.SimpleDateFormat("yyyyMMdd", java.util.Locale.US)
+                .format(new java.util.Date());
+    }
+
+    /** 启动或进界面时调用；跨天自动清零 */
+    public static synchronized void loadStats(Context ctx) {
+        if (ctx == null) return;
+        android.content.SharedPreferences p = ctx.getSharedPreferences("runstats", Context.MODE_PRIVATE);
+        st.retries = p.getInt("retries", 0);
+        st.crashes = p.getInt("crashes", 0);
+        st.longestDropMs = p.getLong("longest", 0);
+        st.onlineMs = p.getLong("online", 0);
+        st.lastReason = p.getString("reason", "");
+        st.day = p.getString("day", "");
+        if (!today().equals(st.day)) {
+            st.retries = 0; st.crashes = 0; st.longestDropMs = 0; st.onlineMs = 0;
+            st.lastReason = ""; st.day = today();
+        }
+        statsLoaded = true;
+        saveStats(ctx);
+    }
+
+    /** 统计清零（不动正在跑的会话，只把累计值归零） */
+    public static synchronized void resetStats(Context ctx) {
+        st.retries = 0;
+        st.crashes = 0;
+        st.longestDropMs = 0;
+        st.onlineMs = 0;
+        st.lastReason = "";
+        st.day = today();
+        saveStats(ctx);
+    }
+
+    private static long onlineTodayMs() {        long ms = st.onlineMs;
+        if (onlineStartMs > 0) ms += System.currentTimeMillis() - onlineStartMs;
+        return ms;
+    }
+
+    /** 给界面用的快照（含当前这一段还没结算的在线时长） */
+    public static Stats statsSnapshot() {
+        Stats s = new Stats();
+        synchronized (HostCore.class) {
+            s.retries = st.retries;
+            s.crashes = st.crashes;
+            s.longestDropMs = st.longestDropMs;
+            s.onlineMs = onlineTodayMs();
+            s.lastReason = st.lastReason;
+            s.day = st.day;
+        }
+        return s;
+    }
+
+    /** 一行摘要：今日 重连 3 次 · 最长断链 41 秒 · 崩溃 0 次 · 在线 6 小时 12 分 */
+    public static String statsLine() {
+        Stats s = statsSnapshot();
+        long min = s.onlineMs / 60000L;
+        String on;
+        if (min < 60) on = min + " 分钟";
+        else on = (min / 60) + " 小时 " + (min % 60) + " 分";
+        StringBuilder sb = new StringBuilder("今日 ");
+        if (s.retries == 0) sb.append("无断链");
+        else sb.append("重连 ").append(s.retries).append(" 次");
+        sb.append(" · 最长断链 ").append(Math.round(s.longestDropMs / 1000.0)).append(" 秒");
+        sb.append(" · 崩溃 ").append(s.crashes).append(" 次");
+        sb.append(" · 在线 ").append(on);
+        return sb.toString();
+    }
+
+    private static void saveStats() {
+        saveStats(lastCtx);
+    }
+
+    private static synchronized void saveStats(Context ctx) {
+        if (ctx == null) return;
+        try {
+            ctx.getSharedPreferences("runstats", Context.MODE_PRIVATE).edit()
+                    .putInt("retries", st.retries)
+                    .putInt("crashes", st.crashes)
+                    .putLong("longest", st.longestDropMs)
+                    .putLong("online", st.onlineMs)
+                    .putString("reason", st.lastReason)
+                    .putString("day", st.day)
+                    .apply();
+        } catch (Throwable ignored) { }
+    }
+
+    /** 把原因压成几个字，状态条只放得下这个 */
+    private static String shortWhy(String why) {
+        if (why == null) return "原因未知";
+        if (why.indexOf("板子无应答") >= 0) return "板子无应答";
+        if (why.indexOf("蓝牙未打开") >= 0) return "蓝牙未打开";
+        if (why.indexOf("蓝牙") >= 0) return "蓝牙链路断开";
+        if (why.indexOf("USB") >= 0) return "USB 链路断开";
+        if (why.indexOf("硬件链路") >= 0) return "硬件链路断开";
+        if (why.indexOf("exitCode=139") >= 0 || why.indexOf("exitCode=11") >= 0) return "Host 崩溃";
+        if (why.indexOf("启动失败") >= 0) return "连不上设备";
+        if (why.indexOf("exitCode") >= 0) return "Host 退出";
+        return why.length() > 12 ? why.substring(0, 12) : why;
+    }
+
     public static void start(final Context context, final String mode, final String btAddr, final String usbName) {
         if (running || starting) {
             log("已经在运行了");
@@ -133,6 +260,7 @@ public final class HostCore {
         stopping = false;
         autoRetry = true;
         lastCtx = context.getApplicationContext();
+        if (!statsLoaded) loadStats(lastCtx);
         lastMode = mode;
         lastBt = btAddr;
         lastUsb = usbName;
@@ -219,6 +347,14 @@ public final class HostCore {
 
                     status("运行中", true);
                     sessionStartMs = System.currentTimeMillis();
+                    // 这一段算作在线；顺便结算上一次「从断链到恢复」用了多久
+                    onlineStartMs = sessionStartMs;
+                    if (dropStartMs > 0) {
+                        long drop = onlineStartMs - dropStartMs;
+                        if (drop > st.longestDropMs) st.longestDropMs = drop;
+                        dropStartMs = 0;
+                        saveStats();
+                    }
                 } catch (Throwable e) {
                     boolean userStopped = stopping;
                     String why = brief(e);
@@ -262,6 +398,12 @@ public final class HostCore {
     /** 只做拆机（杀 Host、关链路、收线程），不动 autoRetry；重连时也走这里 */
     private static void teardown() {
         stopping = true;
+        // 结算这一段的在线时长（重连时也走这里，不会漏算）
+        if (onlineStartMs > 0) {
+            st.onlineMs += System.currentTimeMillis() - onlineStartMs;
+            onlineStartMs = 0;
+            saveStats();
+        }
         try { if (proc != null) proc.destroy(); } catch (Throwable ignored) { }
         proc = null;
 
@@ -312,14 +454,27 @@ public final class HostCore {
 
         final int d = delay;
         final int n = retryCount;
+        // 统计：今天第几次重连、这次断链从什么时候开始、最近一次原因
+        synchronized (HostCore.class) {
+            st.retries++;
+            st.lastReason = why == null ? "" : why;
+            if (dropStartMs == 0) dropStartMs = System.currentTimeMillis();
+            saveStats();
+        }
         log("自动重连：第 " + n + " 次，原因=" + why + "，" + d + " 秒后重试（点「停止」可取消）");
-        status("断链重连中（第 " + n + " 次，" + d + " 秒后）", false);
+        status("断链重连中 · " + shortWhy(why) + "（第 " + n + " 次，" + d + " 秒后）", false);
 
         new Thread(new Runnable() {
             public void run() {
                 // 先把残局收干净再等：板子已经断了，没必要让 Host 空转
                 try { teardown(); } catch (Throwable ignored) { }
-                try { Thread.sleep(d * 1000L); } catch (InterruptedException ignored) { }
+                // 分段等，用户点「立即重试」可以不等到点
+                long end = System.currentTimeMillis() + d * 1000L;
+                while (System.currentTimeMillis() < end) {
+                    if (skipWait) break;
+                    try { Thread.sleep(200L); } catch (InterruptedException ignored) { }
+                }
+                skipWait = false;
                 if (!autoRetry) { retryScheduled = false; return; }
                 Context c = lastCtx;
                 String m = lastMode, b = lastBt, u = lastUsb;
@@ -359,6 +514,9 @@ public final class HostCore {
     private static BluetoothSocket connectSpp(String addr) throws Exception {
         BluetoothAdapter adapter = BluetoothAdapter.getDefaultAdapter();
         if (adapter == null) throw new Exception("本机没有蓝牙适配器");
+        // 蓝牙开关关着的时候四个通道都会抛 InvocationTargetException，
+        // 那句话对用户没意义，直接说清楚
+        if (!adapter.isEnabled()) throw new Exception("蓝牙未打开");
         BluetoothDevice dev = adapter.getRemoteDevice(addr);
 
         Exception last = null;
@@ -609,6 +767,10 @@ public final class HostCore {
                     if (!stopping) {
                         int code = -999;
                         try { code = p.waitFor(); } catch (Throwable ignored) { }
+                        // 139/11 = SIGSEGV：这就是「必崩」那条路径真的崩了，统计里要留痕
+                        if (code == 139 || code == 11 || code == -11) {
+                            synchronized (HostCore.class) { st.crashes++; saveStats(); }
+                        }
                         if (whyOverride == null) {
                             log("MMDVMHost 进程已退出，exitCode=" + code
                                     + (code == 0 ? "" : "（非 0：常见为配置/串口/权限问题，上面几行就是原因）"));

@@ -77,6 +77,7 @@ public class HostService extends Service implements HostCore.Sink {
             nm.createNotificationChannel(ch);
         }
         HostCore.addSink(this);
+        HostCore.loadStats(this);
     }
 
     @Override

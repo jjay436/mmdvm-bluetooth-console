@@ -2,6 +2,27 @@
 
 第二轮代码审查。相对 v1.23 是补强 + 修错，版本号沿用 1.24（versionCode 24、versionName 1.24）。
 
+### 断链可读 + 一键重试 + 运行统计 + APK 瘦身（2026-12-25 追加，仍是 1.24）
+
+- 手机端状态条给原因：`断链重连中 · 板子无应答（第 2 次，12 秒后）`，原因压成短词
+  （板子无应答 / 蓝牙未打开 / 蓝牙链路断开 / USB 链路断开 / 硬件链路断开 / Host 崩溃 /
+  连不上设备 / Host 退出），`HostCore.shortWhy()` 统一；蓝牙没打开时直接抛「蓝牙未打开」，
+  不再出现 `反射通道1-不加密：InvocationTargetException`
+- 状态行右侧新增「立即重试」：`HostCore.retryNow()` 置 `skipWait`，退避 sleep 改 200ms
+  分段轮询，可即时打断，不用等 60 秒封顶
+- 新增今日运行记录（`HostCore.Stats` + `SharedPreferences("runstats")`）：重连次数 /
+  最长断链 / 崩溃次数 / 在线时长，跨天自动清零；界面一行灰字，点开看明细，可清空
+- PC 面板同一套口径：`HandleLine()` 命中 `No reply from the modem` 且自动运行时主动
+  `Kill()` Host（`_exitWhy="板子无应答（主动重启）"`）；状态芯片自适应宽度 + 自己
+  `TextRenderer.DrawText` 重绘文字（原来背景在文字之后画，芯片一直是空框）；
+  新增「立即重试」按钮 `RetryNow()` 掐掉 `_retryTimer`
+- APK 瘦身：呼号库 `ids-detail.dat`（约 32 万条）不再打进安装包，`build_apk.ps1`
+  第 1 步不再从 v1.23 APK 提 `assets/ids-detail.dat.gz`；`MainActivity.ensureIds()`
+  先看本地 `unpackIdsAsset()`，没有就 `fetchIds()` 从 Release 下载
+  `ids-detail.dat.gz`（约 4.2 MB，15s/30s 超时、跟重定向、写 .tmp 再 rename），
+  日志有进度；没网只影响「城市」显示。APK 4.74 MB → 0.55 MB
+- `report.ps1` 重写为 UTF-8 with BOM（PS 5.1 原来把中文读成乱码、静默跳过代码块）
+
 ### 断链 / 崩溃自动重连（手机 + PC 同口径）
 
 真机实测发现的问题：板子那头把 SPP 断掉（`bt socket closed, read ret: -1`）后，
