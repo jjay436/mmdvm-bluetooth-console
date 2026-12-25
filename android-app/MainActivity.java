@@ -275,6 +275,8 @@ public class MainActivity extends Activity implements HostCore.Sink {
     private android.widget.ImageView wpView = null;
 
     private static boolean materialOn() { return matIdx > 0; }
+    /** 弹窗里没有壁纸垫底，半透明面会透出窗体底色变脏，建弹窗时临时关掉透明 */
+    private static boolean opaqueSurf = false;
     /** 配置对话框引用：材质切换后要把它关掉再重建界面 */
     private AlertDialog curCfgDialog;
 
@@ -352,7 +354,7 @@ public class MainActivity extends Activity implements HostCore.Sink {
         if (r < 0) return base;
         int col = PAL[palIdx][r];
         // 开了材质：卡片/输入框这类「面」变半透明，底下的壁纸才透得出来（跟 APRSLocus 一样）
-        if (matIdx > 0 && (r == R_BG2 || r == R_SURF || r == R_SURFALT || r == R_SURF2)) {
+        if (matIdx > 0 && !opaqueSurf && (r == R_BG2 || r == R_SURF || r == R_SURFALT || r == R_SURF2)) {
             col = (col & 0x00FFFFFF) | (((int) (255 * MAT_ALPHA[matIdx])) << 24);
         }
         return col;
@@ -1386,6 +1388,8 @@ public class MainActivity extends Activity implements HostCore.Sink {
 
     /** 系统弹窗默认灰底，统一换成当前配色的卡片底再显示；标题和按钮也跟着配色走 */
     private void showDark(AlertDialog d) {
+        boolean prevOpaque = opaqueSurf;
+        opaqueSurf = true;   // 弹窗底色也不透明，否则底部按钮条会透出主界面
         d.show();
         if (d.getWindow() == null) return;
         d.getWindow().setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(c(0xFF12161C)));
@@ -1402,6 +1406,7 @@ public class MainActivity extends Activity implements HostCore.Sink {
             if (d.getButton(AlertDialog.BUTTON_NEGATIVE) != null)
                 d.getButton(AlertDialog.BUTTON_NEGATIVE).setTextColor(c(0xFF8899AA));
         } catch (Throwable ignored) { }
+        opaqueSurf = prevOpaque;
     }
 
     /** 日志二级菜单：全屏弹窗里看日志、复制、清屏 */
@@ -3599,6 +3604,8 @@ public class MainActivity extends Activity implements HostCore.Sink {
 
     private void openBasicConfig() {
         ensureIni();
+        // 弹窗不透壁纸，面层一律用不透明色，免得半透明卡透出深色窗体
+        opaqueSurf = true;
         final java.util.List<String> lines = readIniLines();
 
         LinearLayout box = new LinearLayout(this);
@@ -3834,6 +3841,7 @@ public class MainActivity extends Activity implements HostCore.Sink {
                 .setNegativeButton("取消", null)
                 .create();
         curCfgDialog = bdBasic;
+        opaqueSurf = false;
         showDark(bdBasic);
     }
 
