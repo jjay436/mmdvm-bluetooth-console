@@ -68,6 +68,12 @@ public class MainActivity extends Activity implements HostCore.Sink {
     private Button btnStart;
     private Button btnStop;
 
+    // 后台保活：主界面常驻一行状态 + 首次打开时的向导页
+    private TextView tvKeepAlive;
+    private boolean showingGuide = false;
+    private boolean guideFromMain = false;
+    private long lastTickAt = 0;
+
     // 实时活动（接收 / 发射）
     private TextView tvRx, tvTx;
     private boolean rxOn = false, txOn = false;
@@ -112,6 +118,18 @@ public class MainActivity extends Activity implements HostCore.Sink {
     private final Handler actHandler = new Handler();
     private final Runnable actTick = new Runnable() {
         public void run() {
+            // 冻结打点：这个心跳 500ms 一次，如果隔了 20 秒以上才回来，
+            // 说明进程被系统挂起过（MIUI 冻结 / CPU 深睡），记一笔并写日志
+            long nowTick = android.os.SystemClock.elapsedRealtime();
+            if (lastTickAt > 0) {
+                long gap = nowTick - lastTickAt;
+                if (gap > 20000 && HostCore.isRunning()) {
+                    HostCore.noteFreeze(gap);
+                    appendLog("检测到后台被系统挂起 " + Math.round(gap / 1000.0)
+                            + " 秒（被冻结或 CPU 深睡），已自动恢复");
+                }
+            }
+            lastTickAt = nowTick;
             if (rxOn && System.currentTimeMillis() - rxAt > 8000) setActivity(true, false);
             if (txOn && System.currentTimeMillis() - txAt > 8000) setActivity(false, false);
             redrawAct();
@@ -185,6 +203,16 @@ public class MainActivity extends Activity implements HostCore.Sink {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        // 首次安装后第一次打开：先过后台保活向导（安装完成那一刻系统不给界面，只能做到这一步）
+        if (!KeepAlive.guideDone(this)) {
+            setContentView(buildGuide(false));
+            return;
+        }
+        enterMain();
+    }
+
+    /** 建主界面 + 初始化。首次从向导进来、从配置里看完向导回来，都走这里 */
+    private void enterMain() {
         setContentView(buildUi());
         // API 33+ 通知是运行时权限：不申请的话前台服务通知根本不显示
         requestNotifPermission();
@@ -258,11 +286,217 @@ public class MainActivity extends Activity implements HostCore.Sink {
         }
     }
 
+    // ---------- 后台保活向导 ----------
+
+    /**
+     * 首启向导 / 配置里重看。系统不允许应用自己改省电策略和自启动，
+     * 所以这里只做三件事：把状态摆在眼前、给一个直达入口、回来后重新判断。
+     */
+    private View buildGuide(final boolean fromMain) {
+        showingGuide = true;
+        guideFromMain = fromMain;
+
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
+        col.setBackgroundColor(Color.parseColor("#12161C"));
+        col.setPadding(dp(14), dp(18), dp(14), dp(16));
+
+        TextView title = new TextView(this);
+        title.setText("MMDVM 手机主机");
+        title.setTextColor(Color.parseColor("#4FC3F7"));
+        title.setTextSize(20);
+        title.setTypeface(Typeface.DEFAULT_BOLD);
+        col.addView(title);
+
+        TextView sub = new TextView(this);
+        sub.setText(fromMain ? "后台保活 · 随时可改" : "首次打开 · 后台保活向导");
+        sub.setTextColor(Color.parseColor("#8899AA"));
+        sub.setTextSize(12);
+        sub.setPadding(0, dp(2), 0, dp(12));
+        col.addView(sub);
+
+        // 说明卡
+        LinearLayout intro = new LinearLayout(this);
+        intro.setOrientation(LinearLayout.VERTICAL);
+        intro.setBackground(makeCardBg("#151B23", "#2B3644"));
+        intro.setPadding(dp(12), dp(10), dp(12), dp(10));
+        TextView introT = new TextView(this);
+        introT.setText("先花两分钟做三件事，退到后台才不会被系统冻住");
+        introT.setTextColor(Color.parseColor("#E3F2FD"));
+        introT.setTextSize(14);
+        introT.setTypeface(Typeface.DEFAULT_BOLD);
+        intro.addView(introT);
+        TextView introD = new TextView(this);
+        introD.setText("MIUI 的冻结不看电池白名单，只认「省电策略 = 无限制」；"
+                + "这几项系统不让应用自己改，只能由你点一下——点「去设置」跳过去，回来会重新判断。");
+        introD.setTextColor(Color.parseColor("#8899AA"));
+        introD.setTextSize(11);
+        introD.setPadding(0, dp(4), 0, 0);
+        intro.addView(introD);
+        LinearLayout.LayoutParams lpIntro = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lpIntro.bottomMargin = dp(10);
+        intro.setLayoutParams(lpIntro);
+        col.addView(intro);
+
+        // 1. 省电策略
+        int batt = KeepAlive.batteryUnrestricted(this) ? KeepAlive.STATE_ON : KeepAlive.STATE_OFF;
+        col.addView(guideRow("1", "省电策略 → 无限制",
+                "设置 › 应用 › MMDVM › 省电策略。系统不提供读取省电策略的接口，这里按「已忽略电池优化」判断",
+                batt, "去设置", new View.OnClickListener() {
+                    public void onClick(View v) { KeepAlive.openBatteryPage(MainActivity.this); }
+                }));
+
+        // 2. 自启动
+        int auto = KeepAlive.autoStartState(this);
+        col.addView(guideRow("2", "允许自启动",
+                auto == KeepAlive.STATE_UNKNOWN
+                        ? "自启动管理里打开 MMDVM（本机读不到这项状态，看实际有没有打开）"
+                        : "自启动管理里打开 MMDVM",
+                auto, "去设置", new View.OnClickListener() {
+                    public void onClick(View v) { KeepAlive.openAutoStartPage(MainActivity.this); }
+                }));
+
+        // 3. 通知
+        int notif = KeepAlive.notifEnabled(this) ? KeepAlive.STATE_ON : KeepAlive.STATE_OFF;
+        col.addView(guideRow("3", "通知权限允许",
+                "前台服务通知要能看见，否则系统会当成没在跑",
+                notif, "去设置", new View.OnClickListener() {
+                    public void onClick(View v) { KeepAlive.openNotifPage(MainActivity.this); }
+                }));
+
+        // 4. 任务卡锁（没有跳转入口）
+        col.addView(guideRow("4", "最近任务卡下拉锁定",
+                "系统不给跳转，进最近任务把本应用那张卡往下拉一下、点锁",
+                KeepAlive.STATE_UNKNOWN, null, null));
+
+        Button done = makeButton("我已完成，开始使用");
+        done.setTextColor(Color.parseColor("#FFFFFF"));
+        done.setBackground(makeCardBg("#2F81F7", "#2F81F7"));
+        done.setTextSize(15);
+        LinearLayout.LayoutParams lpDone = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(48));
+        lpDone.topMargin = dp(14);
+        done.setLayoutParams(lpDone);
+        done.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                KeepAlive.setGuideDone(MainActivity.this, true);
+                enterMain();
+            }
+        });
+        col.addView(done);
+
+        TextView later = new TextView(this);
+        later.setText(fromMain ? "返回主界面" : "稍后再说（不完成也能用，只是后台容易被冻）");
+        later.setTextColor(Color.parseColor("#8899AA"));
+        later.setTextSize(12);
+        later.setGravity(Gravity.CENTER);
+        later.setPadding(0, dp(12), 0, dp(6));
+        later.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                KeepAlive.setGuideDone(MainActivity.this, true);
+                enterMain();
+            }
+        });
+        col.addView(later);
+
+        TextView foot = new TextView(this);
+        foot.setText("以后想重看：主界面「后台保活」那一行点一下；被系统冻过会记进运行统计和运行日志。");
+        foot.setTextColor(Color.parseColor("#5C6B7A"));
+        foot.setTextSize(11);
+        foot.setPadding(0, dp(8), 0, 0);
+        col.addView(foot);
+
+        ScrollView sv = new ScrollView(this);
+        sv.setBackgroundColor(Color.parseColor("#12161C"));
+        sv.addView(col);
+        return sv;
+    }
+
+    /** 向导里的一行：序号 + 标题 + 说明 + 状态 + 可选「去设置」 */
+    private View guideRow(String idx, String name, String desc, int state,
+                          String action, View.OnClickListener click) {
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setBackground(makeCardBg("#151B23", "#2B3644"));
+        card.setPadding(dp(12), dp(10), dp(12), dp(10));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.bottomMargin = dp(8);
+        card.setLayoutParams(lp);
+
+        LinearLayout head = new LinearLayout(this);
+        head.setOrientation(LinearLayout.HORIZONTAL);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+
+        TextView t = new TextView(this);
+        t.setText(idx + ". " + name);
+        t.setTextColor(Color.parseColor("#E3F2FD"));
+        t.setTextSize(15);
+        t.setTypeface(Typeface.DEFAULT_BOLD);
+        t.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        head.addView(t);
+
+        String chipText;
+        String chipFill, chipStroke, chipColor;
+        if (state == KeepAlive.STATE_ON) {
+            chipText = "已完成"; chipFill = "#16261C"; chipStroke = "#2E5A3C"; chipColor = "#66BB6A";
+        } else if (state == KeepAlive.STATE_OFF) {
+            chipText = "未完成"; chipFill = "#2A1A1A"; chipStroke = "#5A2A2A"; chipColor = "#EF5350";
+        } else {
+            chipText = "手动"; chipFill = "#2A2418"; chipStroke = "#5A4A22"; chipColor = "#FFB74D";
+        }
+        TextView chip = new TextView(this);
+        chip.setText(chipText);
+        chip.setTextSize(11);
+        chip.setTextColor(Color.parseColor(chipColor));
+        chip.setBackground(makeCardBg(chipFill, chipStroke));
+        chip.setPadding(dp(8), dp(2), dp(8), dp(2));
+        head.addView(chip);
+        card.addView(head);
+
+        TextView d = new TextView(this);
+        d.setText(desc);
+        d.setTextColor(Color.parseColor("#8899AA"));
+        d.setTextSize(11);
+        d.setPadding(0, dp(4), 0, 0);
+        card.addView(d);
+
+        if (action != null && click != null) {
+            Button go = makeButton(action + " ›");
+            go.setTextSize(12);
+            go.setTextColor(Color.parseColor("#4FC3F7"));
+            go.setBackground(makeCardBg("#17222E", "#2C4257"));
+            LinearLayout.LayoutParams lpGo = new LinearLayout.LayoutParams(dp(120), dp(34));
+            lpGo.topMargin = dp(8);
+            go.setLayoutParams(lpGo);
+            go.setOnClickListener(click);
+            card.addView(go);
+        }
+        return card;
+    }
+
+    /** 主界面那一行「后台保活 ✓ / ✗」 */
+    private void refreshKeepAliveRow() {
+        if (tvKeepAlive == null) return;
+        boolean batt = KeepAlive.batteryUnrestricted(this);
+        boolean notif = KeepAlive.notifEnabled(this);
+        if (batt && notif) {
+            tvKeepAlive.setText("后台保活 ✓ 省电已无限制、通知已开");
+            tvKeepAlive.setTextColor(Color.parseColor("#66BB6A"));
+        } else {
+            String miss = !batt ? "省电策略未设「无限制」" : "通知未允许";
+            tvKeepAlive.setText("后台保活 ✗ " + miss + "，点这里去设置");
+            tvKeepAlive.setTextColor(Color.parseColor("#FFB74D"));
+        }
+    }
+
     private int dp(int v) {
         return (int) TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v, getResources().getDisplayMetrics());
     }
 
     private LinearLayout buildUi() {
+        showingGuide = false;
         boolean land = getResources().getConfiguration().orientation
                 == android.content.res.Configuration.ORIENTATION_LANDSCAPE;
 
@@ -323,6 +557,16 @@ public class MainActivity extends Activity implements HostCore.Sink {
             public void onClick(View v) { openRunStats(); }
         });
         col.addView(tvStats);
+
+        // 后台保活一行：绿=省电无限制 + 通知已开；黄=还差一项，点一下进向导
+        tvKeepAlive = new TextView(this);
+        tvKeepAlive.setTextSize(11);
+        tvKeepAlive.setPadding(0, 0, 0, dp(6));
+        tvKeepAlive.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) { setContentView(buildGuide(true)); }
+        });
+        col.addView(tvKeepAlive);
+        refreshKeepAliveRow();
 
         // 连接方式
         LinearLayout rowMode = new LinearLayout(this);
@@ -3084,6 +3328,9 @@ public class MainActivity extends Activity implements HostCore.Sink {
         } else {
             registerReceiver(usbReceiver, f);
         }
+        // 从首次向导 / 系统设置页返回：重画向导让状态变成最新的，否则刷新保活那一行
+        if (showingGuide) setContentView(buildGuide(guideFromMain));
+        else refreshKeepAliveRow();
     }
 
     @Override

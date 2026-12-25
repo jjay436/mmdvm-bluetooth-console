@@ -54,6 +54,8 @@ public final class HostCore {
     private static UsbCdc usb;
     private static Thread tLog, tUp, tDown;
     private static File workDir;
+    /** 桥接期间持一把 PARTIAL_WAKE_LOCK：CPU 睡下去 pty 读线程就停摆，板子那头会先掉线 */
+    private static android.os.PowerManager.WakeLock wakeLock;
 
     // ---------- 断链 / 崩溃自动重连 ----------
     /** 用户点过「启动主机」就一直为 true，直到点「停止」（或服务被销毁） */
@@ -73,6 +75,9 @@ public final class HostCore {
         public int crashes;
         public long longestDropMs;
         public long onlineMs;
+        /** 被系统冻结（后台挂起）的次数与累计时长 */
+        public int freezes;
+        public long frozenMs;
         public String lastReason = "";
         public String day = "";
     }
@@ -136,6 +141,36 @@ public final class HostCore {
 
     public static boolean isRunning() { return running || starting; }
 
+    /**
+     * 连接期间持一把 PARTIAL_WAKE_LOCK（只保 CPU，不亮屏）。
+     * 不持的话：屏幕一灭 CPU 进 suspend，pty 读线程停摆，板子那头等到超时就断链，
+     * 解冻后才知道断了——这就是「最长断链 700 多秒」那类记录的直接来源。
+     */
+    private static void acquireWake(Context ctx) {
+        try {
+            if (wakeLock != null && wakeLock.isHeld()) return;
+            android.os.PowerManager pm =
+                    (android.os.PowerManager) ctx.getSystemService(Context.POWER_SERVICE);
+            if (pm == null) return;
+            wakeLock = pm.newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, "mmdvm:host");
+            wakeLock.setReferenceCounted(false);
+            wakeLock.acquire();
+            log("已持 CPU 唤醒锁（后台桥接期间不睡）");
+        } catch (Throwable e) {
+            log("持唤醒锁失败：" + brief(e));
+        }
+    }
+
+    private static void releaseWake() {
+        try {
+            if (wakeLock != null && wakeLock.isHeld()) {
+                wakeLock.release();
+                log("已释放 CPU 唤醒锁");
+            }
+        } catch (Throwable ignored) { }
+        wakeLock = null;
+    }
+
     /** 启动参数已记住、正在等下一次重连（界面可以据此显示「重连中」） */
     public static boolean isRetrying() { return autoRetry && retryScheduled; }
 
@@ -163,10 +198,13 @@ public final class HostCore {
         st.crashes = p.getInt("crashes", 0);
         st.longestDropMs = p.getLong("longest", 0);
         st.onlineMs = p.getLong("online", 0);
+        st.freezes = p.getInt("freezes", 0);
+        st.frozenMs = p.getLong("frozen", 0);
         st.lastReason = p.getString("reason", "");
         st.day = p.getString("day", "");
         if (!today().equals(st.day)) {
             st.retries = 0; st.crashes = 0; st.longestDropMs = 0; st.onlineMs = 0;
+            st.freezes = 0; st.frozenMs = 0;
             st.lastReason = ""; st.day = today();
         }
         statsLoaded = true;
@@ -179,9 +217,19 @@ public final class HostCore {
         st.crashes = 0;
         st.longestDropMs = 0;
         st.onlineMs = 0;
+        st.freezes = 0;
+        st.frozenMs = 0;
         st.lastReason = "";
         st.day = today();
         saveStats(ctx);
+    }
+
+    /** 界面发现的「主线程被系统挂起」：只记账 + 写日志，不参与重连逻辑 */
+    public static synchronized void noteFreeze(long ms) {
+        if (ms <= 0) return;
+        st.freezes++;
+        st.frozenMs += ms;
+        saveStats();
     }
 
     private static long onlineTodayMs() {        long ms = st.onlineMs;
@@ -197,6 +245,8 @@ public final class HostCore {
             s.crashes = st.crashes;
             s.longestDropMs = st.longestDropMs;
             s.onlineMs = onlineTodayMs();
+            s.freezes = st.freezes;
+            s.frozenMs = st.frozenMs;
             s.lastReason = st.lastReason;
             s.day = st.day;
         }
@@ -215,6 +265,10 @@ public final class HostCore {
         else sb.append("重连 ").append(s.retries).append(" 次");
         sb.append(" · 最长断链 ").append(Math.round(s.longestDropMs / 1000.0)).append(" 秒");
         sb.append(" · 崩溃 ").append(s.crashes).append(" 次");
+        if (s.freezes > 0) {
+            sb.append(" · 被冻结 ").append(s.freezes).append(" 次 ")
+              .append(Math.round(s.frozenMs / 1000.0)).append(" 秒");
+        }
         sb.append(" · 在线 ").append(on);
         return sb.toString();
     }
@@ -231,6 +285,8 @@ public final class HostCore {
                     .putInt("crashes", st.crashes)
                     .putLong("longest", st.longestDropMs)
                     .putLong("online", st.onlineMs)
+                    .putInt("freezes", st.freezes)
+                    .putLong("frozen", st.frozenMs)
                     .putString("reason", st.lastReason)
                     .putString("day", st.day)
                     .apply();
@@ -271,6 +327,7 @@ public final class HostCore {
                 try {
                     workDir = ctx.getFilesDir();
                     logEnv(ctx);
+                    acquireWake(ctx);
                     status("正在连接硬件…", false);
 
                     // 1. 先连硬件，连不上就不启动 Host
@@ -396,6 +453,8 @@ public final class HostCore {
         teardown();
         status("已停止", false);
         log("已停止");
+        // 用户明确停止：唤醒锁一起放掉，免得后台白耗电
+        releaseWake();
     }
 
     /** 只做拆机（杀 Host、关链路、收线程），不动 autoRetry；重连时也走这里 */
@@ -422,6 +481,8 @@ public final class HostCore {
         // join 超时（线程卡在 JNI 里）不能再让它跑第二轮：桥接线程都看 stopping 标志
         tUp = null; tDown = null; tLog = null;
         running = false;
+        // 断链期间不持锁：等下一次重连时再拿，免得连着退避几轮白耗电
+        releaseWake();
     }
 
     /** 异常转一行文字：message 为空时只用类型名，别把 "null" 打到界面上 */
