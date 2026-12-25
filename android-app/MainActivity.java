@@ -2397,7 +2397,7 @@ public class MainActivity extends Activity implements HostCore.Sink {
     private void startAprsNow() {
         applyAprsFromIni();
         if (aprs.call == null || aprs.call.trim().length() < 3) {
-            appendLog("APRS：呼号没填（例如 BD7MSL-10）");
+            appendLog("APRS：呼号没填（例如 BG7ABC-10）");
             return;
         }
         if (aprs.useGps) {
@@ -2473,7 +2473,7 @@ public class MainActivity extends Activity implements HostCore.Sink {
         }
         final EditText etHost = formField(box, "服务器", h0.length() == 0 ? "rotate.aprs2.net" : h0, "rotate.aprs2.net", false);
         final EditText etPort = formField(box, "端口", p0.length() == 0 ? "14580" : p0, "14580", false);
-        final EditText etCall = formField(box, "呼号（建议加 -10）", c0, "例如 BD7MSL-10", false);
+        final EditText etCall = formField(box, "呼号（建议加 -10）", c0, "例如 BG7ABC-10", false);
         final EditText etPass = formField(box, "Passcode", iniGet(lines, "APRS", "Pass"), "点下面「自动算」", false);
 
         Button btnPc = makeButton("自动算 Passcode");
@@ -2625,8 +2625,8 @@ public class MainActivity extends Activity implements HostCore.Sink {
                                 Spinner spSrc, CheckBox cbQso, CheckBox cbEnable) {
         String cs = etCall.getText().toString().trim().toUpperCase();
         if (cs.length() < 3) {
-            setStatus("APRS 呼号填一下（例如 BD7MSL-10）", "#FFB74D");
-            aprsAppend("✕ 呼号没填，例如 BD7MSL-10");
+            setStatus("APRS 呼号填一下（例如 BG7ABC-10）", "#FFB74D");
+            aprsAppend("✕ 呼号没填，例如 BG7ABC-10");
             return false;
         }
         String ps = etPass.getText().toString().trim();
@@ -2947,15 +2947,84 @@ public class MainActivity extends Activity implements HostCore.Sink {
         box.setOrientation(LinearLayout.VERTICAL);
         box.setPadding(dp(16), dp(8), dp(16), dp(8));
 
-        final EditText etCs = formField(box, "呼号 Callsign", iniGet(lines, "General", "Callsign"), "例如 BD7MSL", false);
-        final EditText etId = formField(box, "DMR ID", iniGet(lines, "General", "Id"), "7 位数字，例如 4612980", false);
+        final android.content.SharedPreferences cfg = getSharedPreferences("cfg", MODE_PRIVATE);
+        String idBase = cfg.getString("dmr_base", "");
+        if (idBase.length() == 0) idBase = iniGet(lines, "General", "Id");
+        final EditText etCs = formField(box, "呼号 Callsign", iniGet(lines, "General", "Callsign"), "例如 BG7ABC", false);
+        final EditText etId = formField(box, "DMR ID（不带后缀）", idBase, "7 位数字，例如 4600123", false);
 
         TextView idTip = new TextView(this);
-        idTip.setText("照抄 Brandmeister 自助页里的 DMR ID，位数必须完全一致：多一位或少一位都会登录失败（日志里表现为 Login to the master has failed）。");
+        idTip.setText("照抄 Brandmeister 自助页里的 DMR ID，位数必须完全一致：多一位或少一位都会登录失败（日志里表现为 Login to the master has failed）。后缀不用填在这里，下面单独选。");
         idTip.setTextSize(11);
         idTip.setTextColor(Color.parseColor("#78909C"));
         idTip.setPadding(0, 0, 0, dp(8));
         box.addView(idTip);
+
+        // BM 账户后缀：同一呼号多台中转台同时在线时靠它区分（BM 允许在 ID 后加两位）
+        TextView lbSuf = new TextView(this);
+        lbSuf.setText("BM 账户后缀");
+        lbSuf.setTextSize(12);
+        lbSuf.setTextColor(Color.parseColor("#78909C"));
+        lbSuf.setPadding(0, dp(6), 0, dp(2));
+        box.addView(lbSuf);
+
+        final java.util.List<String> sufNames = new ArrayList<String>();
+        sufNames.add("00 · 不用后缀（只此一台）");
+        for (int i = 1; i <= 9; i++) sufNames.add(String.format("%02d", i));
+        String curSuf = cfg.getString("bm_suffix", "00");
+        int sufSel = 0;
+        try { sufSel = Integer.parseInt(curSuf); } catch (Throwable ignored) { sufSel = 0; }
+        if (sufSel < 0 || sufSel > 99) sufSel = 0;
+
+        final Spinner spSuf = new Spinner(this);
+        ArrayAdapter<String> sufAd = new ArrayAdapter<String>(this,
+                android.R.layout.simple_spinner_item, sufNames) {
+            @Override
+            public View getView(int position, View convertView, android.view.ViewGroup parent) {
+                TextView tv = (TextView) super.getView(position, convertView, parent);
+                tv.setTextColor(Color.parseColor("#CFD8DC"));
+                tv.setTextSize(13);
+                return tv;
+            }
+
+            @Override
+            public View getDropDownView(int position, View convertView, android.view.ViewGroup parent) {
+                TextView tv = (TextView) super.getDropDownView(position, convertView, parent);
+                tv.setTextColor(Color.parseColor("#CFD8DC"));
+                tv.setTextSize(13);
+                tv.setBackgroundColor(Color.parseColor("#141A22"));
+                tv.setPadding(dp(10), dp(10), dp(10), dp(10));
+                return tv;
+            }
+        };
+        sufAd.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+        spSuf.setAdapter(sufAd);
+        spSuf.setBackgroundColor(Color.parseColor("#0B0F14"));
+        spSuf.setSelection(sufSel);
+        box.addView(spSuf);
+
+        final TextView sufTip = new TextView(this);
+        sufTip.setTextSize(11);
+        sufTip.setTextColor(Color.parseColor("#78909C"));
+        sufTip.setPadding(0, dp(2), 0, dp(8));
+        box.addView(sufTip);
+
+        final Runnable updSuf = new Runnable() {
+            public void run() {
+                int p = spSuf.getSelectedItemPosition();
+                if (p <= 0) {
+                    sufTip.setText("写入 ini：Id = DMR ID（不加后缀）");
+                } else {
+                    sufTip.setText("写入 ini：Id = DMR ID + " + String.format("%02d", p)
+                            + "。第二台中转台选 01、第三台选 02……；每台后缀不同，BM 才允许同一呼号同时在线。10 以上的后缀点「高级」直接改 ini 的 Id。");
+                }
+            }
+        };
+        updSuf.run();
+        spSuf.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener() {
+            public void onItemSelected(android.widget.AdapterView<?> parent, View view, int position, long i) { updSuf.run(); }
+            public void onNothingSelected(android.widget.AdapterView<?> parent) { }
+        });
         final EditText etPw = formField(box, "主服务器密码", iniGet(lines, "DMR Network", "Password"), "Brandmeister 自助页里设的那个", true);
 
         // 主服务器：下拉选（列表来自 servers.csv / 内置 28 台）
@@ -3043,12 +3112,19 @@ public class MainActivity extends Activity implements HostCore.Sink {
                         String cs = etCs.getText().toString().trim().toUpperCase();
                         String id = etId.getText().toString().trim();
                         String pw = etPw.getText().toString().trim();
-                        if (cs.length() < 3) { setStatus("呼号填一下（例如 BD7MSL）", "#FFB74D"); return; }
+                        if (cs.length() < 3) { setStatus("呼号填一下（例如 BG7ABC）", "#FFB74D"); return; }
                         if (id.length() < 5 || id.length() > 10 || !isDigits(id)) {
                             setStatus("DMR ID 只能填数字，5–10 位，照抄 Brandmeister 自助页", "#FFB74D");
                             return;
                         }
                         if (pw.length() == 0) { setStatus("主服务器密码填一下，没有就先去 Brandmeister 自助页设置", "#FFB74D"); return; }
+                        if (id.length() > 7) {
+                            setStatus("DMR ID 本体只填 7 位（后缀在下面选），现在是 " + id.length() + " 位", "#FFB74D");
+                            return;
+                        }
+                        int sufPos = spSuf.getSelectedItemPosition();
+                        String suf = sufPos <= 0 ? "" : String.format("%02d", sufPos);
+                        String fullId = id + suf;
 
                         String srvHost = "";
                         int srvIdx = spSrv.getSelectedItemPosition();
@@ -3057,7 +3133,7 @@ public class MainActivity extends Activity implements HostCore.Sink {
 
                         java.util.List<String> out = new ArrayList<String>(lines);
                         iniSet(out, "General", "Callsign", cs);
-                        iniSet(out, "General", "Id", id);
+                        iniSet(out, "General", "Id", fullId);
                         iniSet(out, "DMR Network", "Password", pw);
                         iniSet(out, "DMR Network", "Address", srvHost);
                         iniSet(out, "DMR Network", "Port", etNetPort.getText().toString().trim());
@@ -3072,9 +3148,12 @@ public class MainActivity extends Activity implements HostCore.Sink {
                             FileOutputStream fo = new FileOutputStream(iniFile());
                             fo.write(sb.toString().getBytes("UTF-8"));
                             fo.close();
-                            setStatus("已保存：呼号 " + cs + " / ID " + id, "#66BB6A");
-                            appendLog("基本设置已保存：呼号 " + cs + "，DMR ID " + id + "，服务器 "
+                            setStatus("已保存：呼号 " + cs + " / ID " + fullId, "#66BB6A");
+                            appendLog("基本设置已保存：呼号 " + cs + "，DMR ID " + fullId
+                                    + (suf.length() == 0 ? "（无后缀）" : "（后缀 " + suf + "）")
+                                    + "，服务器 "
                                     + srvHost + ":" + etNetPort.getText().toString().trim());
+                            cfg.edit().putString("dmr_base", id).putString("bm_suffix", suf.length() == 0 ? "00" : suf).apply();
                             appendLog("重启主机后生效（先点「停止」再「启动主机」）");
                         } catch (Exception e) {
                             setStatus("保存失败：" + e.getMessage(), "#EF5350");

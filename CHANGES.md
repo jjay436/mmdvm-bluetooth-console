@@ -408,3 +408,13 @@ if (type != "None" && !type.empty())
 - 实测：向导页在真机首启显示，状态能读到「已忽略电池优化 / 通知已开」；`dumpsys power`
   可见 `ACQ mmdvm:host (partial)` / `REL`
 
+
+
+### BM 账户后缀 + 发布脱敏（2026-12-25 追加，仍是 1.24）
+
+- 基本设置里 DMR ID 改为「DMR ID（不带后缀）」+ 新增「BM 账户后缀」下拉（00 不用 / 01–09）：
+  保存时写入 ini 的 `[General] Id` = DMR ID + 后缀，日志会写「DMR ID 461298001（后缀 01）」；
+  基础 ID 与后缀分别记在 SharedPreferences（`cfg` / `dmr_base`、`bm_suffix`），下次打开不会叠加两位数字
+- 同一呼号开第二台热点选 01、第三台选 02……BM 才允许同呼号多台同时在线；10 以上的后缀点「高级」直接改 ini
+- 发布脱敏：源码与安装包里已无作者呼号 / DMR ID / 密码，示例一律改成 BG7ABC / 4600123；
+  出厂 ini 仍是 `Callsign=N0CALL` / `Id=1234567` / 空 `Password`（包名 `com.bd7msl.mmdvmphone` 是 App ID，改了会变成另一个应用、老版本无法覆盖升级，暂留）

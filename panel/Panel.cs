@@ -969,7 +969,7 @@ namespace MmDvmPanel
             btnPass.Click += (s, e) =>
             {
                 string c = (_txtAprsCall.Text ?? "").Trim();
-                if (c.Length == 0) { MessageBox.Show(this, "先填呼号，例如 BD7MSL-10。"); return; }
+                if (c.Length == 0) { MessageBox.Show(this, "先填呼号，例如 BG7ABC-10。"); return; }
                 _txtAprsPass.Text = AprsClient.PasscodeOf(c).ToString();
                 AprsLog("按 " + c.Split('-')[0] + " 算出 passcode = " + _txtAprsPass.Text);
             };
@@ -1147,7 +1147,7 @@ namespace MmDvmPanel
         void StartAprs()
         {
             var c = ReadAprsFromUi();
-            if (c.Call.Length == 0) { MessageBox.Show(this, "APRS 呼号不能为空。热点的呼号加个 SSID，例如 BD7MSL-10。"); return; }
+            if (c.Call.Length == 0) { MessageBox.Show(this, "APRS 呼号不能为空。热点的呼号加个 SSID，例如 BG7ABC-10。"); return; }
             if (c.Pass.Length == 0) { MessageBox.Show(this, "Passcode 不能为空，点「自动算 Passcode」即可。"); return; }
             StopAprs();
             _aprs = c;

@@ -172,7 +172,7 @@ public class AprsUploader {
     public void start() {
         if (running) return;
         if (myCall().length() < 3) {
-            log("× 呼号没填，先填 BD7MSL-10 这种");
+            log("× 呼号没填，先填 BG7ABC-10 这种");
             return;
         }
         running = true;
