@@ -479,7 +479,14 @@ public class MainActivity extends Activity implements HostCore.Sink {
             cell.setOnClickListener(new View.OnClickListener() {
                 public void onClick(View v) {
                     switchPalette(idx, v);
-                    sync[0].run();
+                    // 换配色要连对话框一起换：chip 的描边/底色画在 GradientDrawable 里，
+                    // retint 只改 View 的背景色，改不到描边，留一半旧色更难看。
+                    // 与材质一致：重建主界面后把配置对话框重新打开（字段按已保存值重填）
+                    boolean reopen = curCfgDialog != null;
+                    if (curCfgDialog != null) { try { curCfgDialog.dismiss(); } catch (Throwable ignored) { } }
+                    curCfgDialog = null;
+                    enterMain();
+                    if (reopen) openBasicConfig(); else sync[0].run();
                 }
             });
             dotRow.addView(cell);
