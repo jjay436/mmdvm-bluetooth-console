@@ -2,6 +2,21 @@
 
 第二轮代码审查。相对 v1.23 是补强 + 修错，版本号沿用 1.24（versionCode 24、versionName 1.24）。
 
+### 残留 Host 空转吃满一个核（2026-12-25 追加，仍是 1.24）
+
+真机抓到的现场：装新包后 `ps` 里出现**两个** `libmmdvmhost.so`，老的那个
+（启动于上一轮、界面早已「空闲」）以 **96.5% CPU** 连转 22 分钟，`TIME+` 16 分钟。
+
+- 根因一（原生层）：`CSerialController::read()` 在 pty 对端关闭后，`select()` 一直报可读、
+  `::read()` 返回 0，循环里 `offset` 不变 —— 死循环空转，既不返回也不退出。
+  现在 `len == 0` 直接按链路断开 `return -1`，上层走 `RTM_ERROR` → 无应答重开 →
+  12 次上限后 `exit(1)`
+- 根因二（App 层）：`Process.destroy()` 只发 SIGTERM，Host 在原生循环里并不理会，
+  于是旧进程活下来占着虚拟串口。现在 `killHost()` 发完 SIGTERM 等 200ms，
+  还活着就 `Process.sendSignal(pid, 9)`；真机日志可见「Host 没理 SIGTERM，已强制结束」
+- 另外每次启动前 `killStrayHosts()` 扫 `/proc` 里同 uid 的 `libmmdvmhost.so`（父进程被冻死/
+  杀掉后留下的孤儿）一并 SIGKILL，日志写「清理残留 Host 进程 pid=…」
+
 ### 断链可读 + 一键重试 + 运行统计 + APK 瘦身（2026-12-25 追加，仍是 1.24）
 
 - 手机端状态条给原因：`断链重连中 · 板子无应答（第 2 次，12 秒后）`，原因压成短词

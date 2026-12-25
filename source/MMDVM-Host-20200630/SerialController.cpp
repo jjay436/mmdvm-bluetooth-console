@@ -419,6 +419,14 @@ int CSerialController::read(unsigned char* buffer, unsigned int length)
 				}
 			}
 
+			// 对端关闭（pty 从设备被关掉、桥接进程退出）后 select 会一直报可读，
+			// read() 却返回 0 —— 原来这里什么也不做，offset 不变，整个线程 100% CPU 空转，
+			// 而且永远不返回，上层既判不出断链也退不出去。这里当成链路断开返回 -1。
+			if (len == 0) {
+				LogError("读串口返回 0（对端已关闭），按链路断开处理");
+				return -1;
+			}
+
 			if (len > 0)
 				offset += len;
 		}

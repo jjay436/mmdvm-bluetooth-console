@@ -315,6 +315,9 @@ public final class HostCore {
                     // 4. 启动 MMDVMHost
                     File exe = ensureExecutable(ctx);
                     log("Host 可执行文件 = " + exe.getAbsolutePath());
+                    // 上一轮如果 Host 卡在原生循环里没退干净，会占着虚拟串口并空转吃 CPU，
+                    // 起新的之前先清一遍
+                    killStrayHosts();
 
                     // 这份源码的 main 只认位置参数（配置文件路径），没有 -c 选项
                     ProcessBuilder pb = new ProcessBuilder(exe.getAbsolutePath(), ini.getAbsolutePath());
@@ -404,7 +407,7 @@ public final class HostCore {
             onlineStartMs = 0;
             saveStats();
         }
-        try { if (proc != null) proc.destroy(); } catch (Throwable ignored) { }
+        try { killHost(proc); } catch (Throwable ignored) { }
         proc = null;
 
         // 顺序很重要：先把 fd 置 -1 再关，避免桥接线程拿到一个已经被复用/关闭的 fd 编号，
@@ -501,7 +504,7 @@ public final class HostCore {
 
     private static void cleanup() {
         stopping = true;
-        try { if (proc != null) proc.destroy(); } catch (Throwable ignored) { }
+        try { killHost(proc); } catch (Throwable ignored) { }
         proc = null;
         try { PtyMux.closeMaster(); } catch (Throwable ignored) { }
         ptyFd = -1;
@@ -698,6 +701,63 @@ public final class HostCore {
         } catch (Throwable t) {
             return "?";
         }
+    }
+
+    /** 读一个 /proc 下的文本文件（cmdline 用 NUL 分隔，这里换成空格） */
+    private static String readProcText(File f) {
+        java.io.FileInputStream in = null;
+        try {
+            in = new java.io.FileInputStream(f);
+            byte[] buf = new byte[512];
+            int n = in.read(buf);
+            if (n <= 0) return "";
+            return new String(buf, 0, n).replace('\0', ' ').trim();
+        } catch (Throwable t) {
+            return "";
+        } finally {
+            try { if (in != null) in.close(); } catch (Throwable ignored) { }
+        }
+    }
+
+    /**
+     * 杀掉本 App 名下残留的 Host 进程。
+     * 父进程被系统冻结/杀掉、或 proc.destroy() 只发了 SIGTERM 而 Host 卡在原生循环里时，
+     * 这些孤儿会一直留着：占着虚拟串口、还 100% 吃 CPU（实测见过 96.5% 空转）。
+     * 同 uid 的进程可以直接 sendSignal(9)。
+     */
+    private static void killStrayHosts() {
+        File[] ds = new File("/proc").listFiles();
+        if (ds == null) return;
+        int self = android.os.Process.myPid();
+        for (File d : ds) {
+            String name = d.getName();
+            if (name.length() == 0 || !Character.isDigit(name.charAt(0))) continue;
+            int pid;
+            try { pid = Integer.parseInt(name); } catch (Throwable t) { continue; }
+            if (pid == self) continue;
+            String cmd = readProcText(new File(d, "cmdline")).toLowerCase();
+            if (cmd.length() == 0) continue;
+            if (cmd.indexOf("mmdvmhost") < 0 && cmd.indexOf("libmmdvmhost.so") < 0) continue;
+            try {
+                android.os.Process.sendSignal(pid, 9);
+                log("清理残留 Host 进程 pid=" + pid);
+            } catch (Throwable ignored) { }
+        }
+    }
+
+    /** 杀掉一个 Host：先 SIGTERM，200ms 后还在就 SIGKILL（destroy() 对卡在原生循环的进程不可靠） */
+    private static void killHost(Process p) {
+        if (p == null) return;
+        String pid = pidOf(p);
+        try { p.destroy(); } catch (Throwable ignored) { }
+        try {
+            int v = Integer.parseInt(pid);
+            Thread.sleep(200L);
+            if (p.isAlive()) {
+                android.os.Process.sendSignal(v, 9);
+                log("Host 没理 SIGTERM，已强制结束 pid=" + v);
+            }
+        } catch (Throwable ignored) { }
     }
 
     /** 首选 lib 目录直接执行（Android 10+ 对私有目录的 exec 有 SELinux 限制），失败再复制 */
