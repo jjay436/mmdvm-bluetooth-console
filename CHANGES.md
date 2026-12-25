@@ -17,6 +17,12 @@
   点「停止」立即取消重连并清空次数
 - 手机端顺带把「等重连」期间的 `stop()` 补上状态刷新，否则界面会一直停在「断链重连中」
 - 失败原因不再打成「… → null」：异常没有 message 时只写类型名
+- **板子无应答不再崩**：MMDVMHost 打 `No reply from the modem for some time, resetting it`
+  后会自己重开串口，而 `SerialModem::open()` 在 `readVersion()` 失败时会
+  `delete m_serial; m_serial = NULL`，紧接着下一轮 `open()` 直接对 NULL 调
+  `m_serial->open()` —— 解冻/断链后 **7 秒必 SIGSEGV**（真机一天 9 次，每次都在
+  系统解冻后 7.0 秒）。手机端现在读到这句就主动杀掉 Host、2 秒后重启，
+  把「崩 + 5 秒退避」的 12 秒压到 2 秒，且不再产生崩溃转储
 - 手机端状态条修正：`BM 登录被拒` 以前只置一次、登录成功后不撤；现在每次
   `Logged into the master successfully` 都刷回「已登录主服务器」（判拒登后 MMDVMHost 会自己重试），
   板子重新握手时也会撤掉蓝牙断连黄条 —— 与 PC 面板 `HandleLine` 的行为一致

@@ -293,6 +293,11 @@ public final class HostCore {
      * 界面与通知栏显示第几次重连。用户点「停止」即取消。
      */
     private static void scheduleRetry(final String why) {
+        scheduleRetry(why, 5);
+    }
+
+    /** firstDelay：第 1 次退避秒数。板子无应答主动重启走 2 秒，因为链路大概率还活着 */
+    private static void scheduleRetry(final String why, int firstDelay) {
         synchronized (HostCore.class) {
             if (!autoRetry || retryScheduled) return;
             retryScheduled = true;
@@ -301,7 +306,7 @@ public final class HostCore {
             retryCount = 0;
         }
         retryCount++;
-        int delay = 5;
+        int delay = firstDelay;
         for (int i = 1; i < retryCount && delay < RETRY_DELAY_MAX_S; i++) delay *= 2;
         if (delay > RETRY_DELAY_MAX_S) delay = RETRY_DELAY_MAX_S;
 
@@ -580,21 +585,38 @@ public final class HostCore {
         final Process p = proc;
         tLog = new Thread(new Runnable() {
             public void run() {
+                // 主动重启时用这个覆盖退出原因，界面文字才说得清楚
+                String whyOverride = null;
                 try {
                     BufferedReader br = new BufferedReader(new InputStreamReader(p.getInputStream(), "UTF-8"));
                     String line;
                     while ((line = br.readLine()) != null) {
                         log(line);
+                        // 板子无应答时 MMDVMHost 会先打这句，再自己重开串口；
+                        // 而它的重开循环第二次必然空指针崩溃（SerialModem.cpp open() 里 m_serial 被置 NULL）。
+                        // 所以这里抢在它前面把 Host 杀掉重启，把 12 秒（崩+退避）压到 2 秒。
+                        if (!stopping && line.indexOf("No reply from the modem for some time") >= 0) {
+                            if (!stopping) {
+                                log("板子无应答：主动重启 Host（不等它 7 秒后空指针崩溃）");
+                                whyOverride = "板子无应答（主动重启）";
+                                try { p.destroy(); } catch (Throwable ignored) { }
+                            }
+                            break;
+                        }
                     }
                 } catch (Throwable ignored) {
                 } finally {
                     if (!stopping) {
                         int code = -999;
                         try { code = p.waitFor(); } catch (Throwable ignored) { }
-                        log("MMDVMHost 进程已退出，exitCode=" + code
-                                + (code == 0 ? "" : "（非 0：常见为配置/串口/权限问题，上面几行就是原因）"));
+                        if (whyOverride == null) {
+                            log("MMDVMHost 进程已退出，exitCode=" + code
+                                    + (code == 0 ? "" : "（非 0：常见为配置/串口/权限问题，上面几行就是原因）"));
+                        }
                         if (autoRetry) {
-                            scheduleRetry("MMDVMHost 退出 exitCode=" + code);
+                            scheduleRetry(whyOverride != null ? whyOverride
+                                    : "MMDVMHost 退出 exitCode=" + code,
+                                    whyOverride != null ? 2 : 5);
                         } else {
                             status("已停止", false);
                             cleanup();
