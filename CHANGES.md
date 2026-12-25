@@ -23,6 +23,13 @@
   `m_serial->open()` —— 解冻/断链后 **7 秒必 SIGSEGV**（真机一天 9 次，每次都在
   系统解冻后 7.0 秒）。手机端现在读到这句就主动杀掉 Host、2 秒后重启，
   把「崩 + 5 秒退避」的 12 秒压到 2 秒，且不再产生崩溃转储
+- **原生层同源修复（重编 `libmmdvmhost.so`，NDK r26d）**：
+  - `SerialModem::open()` 开头发现 `m_serial == NULL` 就按 `setSerialParams()` 记下的
+    参数重建 `CSerialController`，重开循环不会再对着 NULL 调 open()
+  - `clock()` 的重开循环由无限改为最多 12 次（约 1 分钟）后 `exit(1)`，
+    避免进程永远不退出、界面假装「运行中」
+  - 交叉编译参数与原包一致：`aarch64-linux-android24`、`-O2 -fPIE -pie -static-libstdc++`，
+    产物 1,328,544 B（原 1,326,728 B），依赖仍只有 liblog/libm/libdl/libc
 - 手机端状态条修正：`BM 登录被拒` 以前只置一次、登录成功后不撤；现在每次
   `Logged into the master successfully` 都刷回「已登录主服务器」（判拒登后 MMDVMHost 会自己重试），
   板子重新握手时也会撤掉蓝牙断连黄条 —— 与 PC 面板 `HandleLine` 的行为一致

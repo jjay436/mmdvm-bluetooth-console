@@ -133,6 +133,9 @@ public:
 
 private:
 	std::string                m_port;
+	// 记录串口参数：open() 失败会把 m_serial 删掉置 NULL，之后必须能按原参数重建
+	unsigned int               m_serialSpeed;
+	unsigned int               m_serialAddress;
 	unsigned int               m_dmrColorCode;
 	bool                       m_ysfLoDev;
 	unsigned int               m_ysfTXHang;

@@ -37,6 +37,7 @@
 #include <cstdio>
 #include <cassert>
 #include <cstdint>
+#include <cstdlib>
 #include <ctime>
 
 #if defined(_WIN32) || defined(_WIN64)
@@ -111,6 +112,8 @@ const unsigned int BUFFER_LENGTH = 2000U;
 
 CSerialModem::CSerialModem(const std::string& port, bool duplex, bool rxInvert, bool txInvert, bool pttInvert, unsigned int txDelay, unsigned int dmrDelay, bool trace, bool debug) :
 m_port(port),
+m_serialSpeed(115200U),
+m_serialAddress(0U),
 m_dmrColorCode(0U),
 m_ysfLoDev(false),
 m_ysfTXHang(4U),
@@ -240,6 +243,10 @@ CSerialModem::~CSerialModem()
 
 void CSerialModem::setSerialParams(const std::string& protocol, unsigned int address, unsigned int speed)
 {
+	// 记下来：open() 失败会把 m_serial 删掉置 NULL，重建时要用同一组参数
+	m_serialSpeed   = speed;
+	m_serialAddress = address;
+
 	// Create the serial controller instance according the protocol specified in conf.
 #if defined(__linux__)
 	if (protocol == "i2c")
@@ -322,6 +329,14 @@ void CSerialModem::setTransparentDataParams(unsigned int sendFrameType)
 bool CSerialModem::open()
 {
 	::LogMessage("Opening the MMDVM");
+
+	// 上一次 open() 里 readVersion/setConfig 失败时会把 m_serial 删掉并置 NULL，
+	// 而 clock() 的重开循环紧接着又会调进来 —— release 版没有 assert，就是对着
+	// NULL 调 m_serial->open()，必定 SIGSEGV（Android 上表现为解冻后 7 秒必崩）。
+	// 这里按记录下来的参数重建，让重开循环能真正重试。
+	if (m_serial == NULL) {
+		m_serial = new CSerialController(m_port, m_serialSpeed, true);
+	}
 
 	bool ret = m_serial->open();
 	if (!ret)
@@ -417,8 +432,16 @@ void CSerialModem::clock(unsigned int ms)
 		close();
 
 		CThread::sleep(2000U);		// 2s
-		while (!open())
+		// 原来这里是无限重试；改成本地最多试 12 次（约 1 分钟）就退出，
+		// 免得进程永远不退、上层界面显示「运行中」其实链路早死
+		unsigned int tries = 0U;
+		while (!open()) {
+			if (++tries >= 12U) {
+				LogError("Cannot re-open the MMDVM after 12 tries, exiting");
+				std::exit(1);
+			}
 			CThread::sleep(5000U);	// 5s
+		}
 	}
 
 	RESP_TYPE_MMDVM type = getResponse();
