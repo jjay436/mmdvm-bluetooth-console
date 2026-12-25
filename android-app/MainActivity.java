@@ -2664,6 +2664,11 @@ public class MainActivity extends Activity implements HostCore.Sink {
     private static final String UPDATE_REPO = "jjay436/mmdvm-bluetooth-console";
     private static final String UPDATE_API = "https://api.github.com/repos/" + UPDATE_REPO + "/releases/latest";
     private static final String RELEASES_PAGE = "https://github.com/" + UPDATE_REPO + "/releases";
+    // 爱发电主页：开通后把地址填进来（形如 https://afdian.com/a/xxxxxx）；留空则只显示赞赏码
+    private static final String AFDIAN_URL = "";
+    // 赞助商名单走远程文件，换人 / 加减都不用重新发版；拉不到就用打包里的 assets/sponsors.json
+    private static final String SPONSORS_URL =
+            "https://raw.githubusercontent.com/" + UPDATE_REPO + "/main/docs/sponsors.json";
 
     private String appVersion() {
         try {
@@ -2674,46 +2679,262 @@ public class MainActivity extends Activity implements HostCore.Sink {
     }
 
     private void openAbout() {
+        ScrollView sv = new ScrollView(this);
+        sv.setBackgroundColor(Color.parseColor("#0E1116"));
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
-        box.setPadding(dp(18), dp(10), dp(18), dp(6));
+        box.setPadding(dp(12), dp(12), dp(12), dp(6));
+        box.setBackgroundColor(Color.parseColor("#0E1116"));
+        sv.addView(box);
+
+        // ---- 1. 版本 ----
+        LinearLayout c1 = aboutCard(box, null);
+        TextView tName = aboutTextView(c1, "MMDVM 手机主机", 16f, 0xFFECEFF1, dp(3));
+        tName.setTypeface(Typeface.DEFAULT_BOLD);
+        aboutTextView(c1, "v" + appVersion(), 13f, 0xFF4FC3F7, dp(6));
+        aboutTextView(c1, "手机本地跑 MMDVMHost（20200630），蓝牙 SPP 或 USB OTG 接 MMDVM 热点板，WiFi 直连 Brandmeister，不需要电脑。", 11.5f, 0xFF8B98A8, 0);
+
+        // ---- 2. 支持本项目 ----
+        LinearLayout c2 = aboutCard(box, "支持本项目");
+        aboutTextView(c2,
+                "这个 App 是免费的：没有广告、没有统计 SDK、不追踪你。写它花了不少周末，觉得好用可以请我喝杯咖啡——"
+                        + "功能一点不减，纯粹是鼓励。", 12f, 0xFFCFD8DC, dp(10));
+        if (AFDIAN_URL.length() > 0) {
+            aboutButton(c2, "爱发电  ·  月度赞助 / 单次", 0xFF0B0F14, 0xFFF5A524, 0, new View.OnClickListener() {
+                public void onClick(View v) { openUrl(AFDIAN_URL); }
+            });
+            aboutButton(c2, "微信赞赏码  ·  扫一扫", 0xFFCFD8DC, 0x00161B22, 0xFF39424E, new View.OnClickListener() {
+                public void onClick(View v) { showDonateQr(); }
+            });
+        } else {
+            aboutButton(c2, "微信赞赏码  ·  扫码打赏", 0xFF0B0F14, 0xFFF5A524, 0, new View.OnClickListener() {
+                public void onClick(View v) { showDonateQr(); }
+            });
+        }
+
+        // ---- 3. 赞助商 ----
+        LinearLayout c3 = aboutCard(box, "赞助商");
+        final LinearLayout spRowBox = new LinearLayout(this);
+        spRowBox.setOrientation(LinearLayout.VERTICAL);
+        c3.addView(spRowBox);
+        final TextView spHint = aboutTextView(c3,
+                "还没有赞助商。这一格留给第一家——无线电相关的店铺、天线品牌、写频服务都行，"
+                        + "位置很小，不影响任何功能，也不改任何推荐。", 11.5f, 0xFF8B98A8, 0);
+        loadSponsors(spRowBox, spHint);
+
+        // ---- 4. 版本与仓库 ----
+        LinearLayout c4 = aboutCard(box, "版本与仓库");
+        aboutTextView(c4, "当前版本 v" + appVersion() + "   ·   最新发布见 GitHub", 11.5f, 0xFF8B98A8, dp(10));
+        aboutButton(c4, "检查更新", 0xFF0B0F14, 0xFF4FC3F7, 0, new View.OnClickListener() {
+            public void onClick(View v) { checkUpdate(false); }
+        });
+        aboutButton(c4, "打开发布页", 0xFFCFD8DC, 0x00161B22, 0xFF39424E, new View.OnClickListener() {
+            public void onClick(View v) { openUrl(RELEASES_PAGE); }
+        });
+        aboutButton(c4, "复制仓库地址", 0xFFCFD8DC, 0x00161B22, 0xFF39424E, new View.OnClickListener() {
+            public void onClick(View v) {
+                try {
+                    android.content.ClipboardManager cm = (android.content.ClipboardManager)
+                            getSystemService(Context.CLIPBOARD_SERVICE);
+                    cm.setPrimaryClip(android.content.ClipData.newPlainText("repo",
+                            "https://github.com/" + UPDATE_REPO));
+                    setStatus("仓库地址已复制", "#66BB6A");
+                } catch (Throwable t) {
+                    setStatus("复制失败：" + t.getMessage(), "#FFB74D");
+                }
+            }
+        });
+
+        final AlertDialog dlgAbout = new AlertDialog.Builder(this).setView(sv).create();
+        aboutButton(box, "关闭", 0xFFCFD8DC, 0x00161B22, 0xFF39424E, new View.OnClickListener() {
+            public void onClick(View v) { dlgAbout.dismiss(); }
+        });
+        dlgAbout.show();
+    }
+
+    private GradientDrawable aboutBg(int fill, int radiusDp, int stroke) {
+        GradientDrawable d = new GradientDrawable();
+        d.setShape(GradientDrawable.RECTANGLE);
+        d.setColor(fill);
+        d.setCornerRadius(dp(radiusDp));
+        if (stroke != 0) d.setStroke(1, stroke);
+        return d;
+    }
+
+    private LinearLayout aboutCard(LinearLayout parent, String title) {
+        LinearLayout c = new LinearLayout(this);
+        c.setOrientation(LinearLayout.VERTICAL);
+        c.setBackground(aboutBg(0xFF161B22, 14, 0xFF28303B));
+        c.setPadding(dp(14), dp(13), dp(14), dp(13));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.bottomMargin = dp(10);
+        c.setLayoutParams(lp);
+        if (title != null) {
+            TextView t = new TextView(this);
+            t.setText(title);
+            t.setTextSize(12f);
+            t.setTextColor(0xFF8B98A8);
+            t.setPadding(0, 0, 0, dp(8));
+            c.addView(t);
+        }
+        parent.addView(c);
+        return c;
+    }
+
+    private TextView aboutTextView(LinearLayout parent, String text, float sp, int color, int padBottom) {
+        TextView t = new TextView(this);
+        t.setText(text);
+        t.setTextSize(sp);
+        t.setTextColor(color);
+        t.setLineSpacing(dp(2), 1f);
+        if (padBottom > 0) t.setPadding(0, 0, 0, padBottom);
+        parent.addView(t);
+        return t;
+    }
+
+    private Button aboutButton(LinearLayout parent, String text, int textColor, int fill, int stroke,
+                               View.OnClickListener l) {
+        Button b = new Button(this);
+        b.setText(text);
+        b.setAllCaps(false);
+        b.setTextSize(12.5f);
+        b.setTextColor(textColor);
+        b.setBackground(aboutBg(fill, 12, stroke));
+        b.setMinHeight(dp(44));
+        b.setOnClickListener(l);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.bottomMargin = dp(8);
+        b.setLayoutParams(lp);
+        parent.addView(b);
+        return b;
+    }
+
+    private void openUrl(String url) {
+        try {
+            startActivity(new Intent(Intent.ACTION_VIEW, android.net.Uri.parse(url)));
+        } catch (Throwable t) {
+            setStatus("没有可用的浏览器", "#FFB74D");
+        }
+    }
+
+    private void showDonateQr() {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setGravity(Gravity.CENTER_HORIZONTAL);
         box.setBackgroundColor(Color.parseColor("#141A22"));
+        box.setPadding(dp(16), dp(14), dp(16), dp(4));
+        boolean ok = false;
+        try {
+            InputStream in = getAssets().open("qr_donate.png");
+            android.graphics.Bitmap bm = android.graphics.BitmapFactory.decodeStream(in);
+            in.close();
+            if (bm != null) {
+                android.widget.ImageView iv = new android.widget.ImageView(this);
+                iv.setImageBitmap(bm);
+                iv.setAdjustViewBounds(true);
+                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(232), dp(232));
+                lp.bottomMargin = dp(10);
+                iv.setLayoutParams(lp);
+                box.addView(iv);
+                ok = true;
+            }
+        } catch (Throwable t) {
+            ok = false;
+        }
+        if (!ok) aboutTextView(box, "赞赏码图没打进安装包，请联系作者", 11.5f, 0xFFFFB74D, dp(6));
+        TextView tip = aboutTextView(box, "微信扫一扫，或长按图片识别；金额随意，五块十块都算。", 11.5f, 0xFFCFD8DC, 0);
+        tip.setGravity(Gravity.CENTER);
+        final AlertDialog dlg = new AlertDialog.Builder(this).setView(box).create();
+        aboutButton(box, "关闭", 0xFFCFD8DC, 0x00161B22, 0xFF39424E, new View.OnClickListener() {
+            public void onClick(View v) { dlg.dismiss(); }
+        });
+        dlg.show();
+    }
 
-        TextView tv = new TextView(this);
-        tv.setText(
-                "MMDVM 手机主机  v" + appVersion() + "\n\n" +
-                "手机本地跑 MMDVMHost（20200630），蓝牙 SPP 或 USB OTG 接 MMDVM 热点板，WiFi 直连 Brandmeister，不需要电脑。\n\n" +
-                "主要功能\n" +
-                "· 启动 / 停止主机，虚拟串口由 App 内部提供\n" +
-                "· 基本设置：呼号、DMR ID、服务器密码、主服务器下拉、收发频率\n" +
-                "· BM 服务器列表：筛选、只看在线、62031 探测、点行填入配置\n" +
-                "· 呼号库下载（database.radioid.net，裁剪后约 32 万条）\n" +
-                "· 蓝牙重配、日志复制\n\n" +
-                "更新服务器\n" + UPDATE_API + "\n\n" +
-                "开源仓库\n" + RELEASES_PAGE + "\n\n" +
-                "点下面「检查更新」会直接连更新服务器，有新版本就在软件里下载安装，不用自己去 GitHub 找。");
-        tv.setTextSize(12.5f);
-        tv.setTextColor(Color.parseColor("#CFD8DC"));
-        tv.setLineSpacing(dp(2), 1f);
-        box.addView(tv);
+    // 赞助商：先拉远程 json，失败用包内默认（空），都不影响主界面
+    private void loadSponsors(final LinearLayout rowBox, final TextView hint) {
+        new Thread(new Runnable() {
+            public void run() {
+                org.json.JSONArray arr = null;
+                try {
+                    arr = new org.json.JSONObject(httpText(SPONSORS_URL)).optJSONArray("sponsors");
+                } catch (Throwable ignored) { }
+                if (arr == null || arr.length() == 0) {
+                    arr = bundledSponsors();
+                }
+                final org.json.JSONArray fa = arr;
+                runOnUiThread(new Runnable() {
+                    public void run() { renderSponsors(rowBox, hint, fa); }
+                });
+            }
+        }).start();
+    }
 
-        new AlertDialog.Builder(this)
-                .setTitle("关于软件")
-                .setView(box)
-                .setPositiveButton("检查更新", new DialogInterface.OnClickListener() {
-                    public void onClick(DialogInterface d, int w) { checkUpdate(false); }
-                })
-                .setNeutralButton("打开发布页", new DialogInterface.OnClickListener() {
-                    public void onClick(DialogInterface d, int w) {
-                        try {
-                            startActivity(new Intent(Intent.ACTION_VIEW, android.net.Uri.parse(RELEASES_PAGE)));
-                        } catch (Throwable t) {
-                            setStatus("没有可用的浏览器", "#FFB74D");
-                        }
+    private org.json.JSONArray bundledSponsors() {
+        try {
+            InputStream in = getAssets().open("sponsors.json");
+            BufferedReader br = new BufferedReader(new InputStreamReader(in, "UTF-8"));
+            StringBuilder sb = new StringBuilder();
+            String line;
+            while ((line = br.readLine()) != null) sb.append(line);
+            br.close();
+            return new org.json.JSONObject(sb.toString()).optJSONArray("sponsors");
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    private void renderSponsors(LinearLayout rowBox, TextView hint, org.json.JSONArray arr) {
+        if (arr == null || arr.length() == 0) return;
+        final java.util.List<String> urls = new ArrayList<String>();
+        for (int i = 0; i < arr.length() && urls.size() < 3; i++) {
+            org.json.JSONObject o = arr.optJSONObject(i);
+            if (o == null) continue;
+            final String name = o.optString("name", "").trim();
+            if (name.length() == 0) continue;
+            final String url = o.optString("url", "").trim();
+            String desc = o.optString("desc", "").trim();
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.VERTICAL);
+            row.setPadding(0, dp(2), 0, dp(8));
+            TextView tn = aboutTextView(row, name, 12.5f, 0xFFECEFF1, desc.length() > 0 ? dp(2) : 0);
+            tn.setTypeface(Typeface.DEFAULT_BOLD);
+            if (desc.length() > 0) aboutTextView(row, desc, 11f, 0xFF8B98A8, 0);
+            final int idx = urls.size();
+            if (url.length() > 0) {
+                urls.add(url);
+                row.setOnClickListener(new View.OnClickListener() {
+                    public void onClick(View v) {
+                        if (idx < urls.size()) openUrl(urls.get(idx));
                     }
-                })
-                .setNegativeButton("关闭", null)
-                .show();
+                });
+            }
+            rowBox.addView(row);
+        }
+        if (rowBox.getChildCount() > 0) hint.setVisibility(View.GONE);
+    }
+
+    private String httpText(String url) throws Exception {
+        java.net.HttpURLConnection c = null;
+        try {
+            c = (java.net.HttpURLConnection) new java.net.URL(url).openConnection();
+            c.setConnectTimeout(10000);
+            c.setReadTimeout(12000);
+            c.setRequestProperty("User-Agent", "MMDVMPhoneHost");
+            int code = c.getResponseCode();
+            if (code >= 400) throw new Exception("HTTP " + code);
+            InputStream in = c.getInputStream();
+            StringBuilder sb = new StringBuilder();
+            byte[] buf = new byte[4096];
+            int n;
+            while ((n = in.read(buf)) > 0) sb.append(new String(buf, 0, n, "UTF-8"));
+            in.close();
+            return sb.toString();
+        } finally {
+            if (c != null) c.disconnect();
+        }
     }
 
     private void checkUpdate(final boolean silent) {

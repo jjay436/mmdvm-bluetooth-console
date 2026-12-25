@@ -260,6 +260,7 @@ namespace MmDvmPanel
         Button _btnAprsStart, _btnAprsStop;
         int _gpsTick;
         Label _lblUpd;
+        Label _lblSponsor;
         string _pkgUrl = "";
         string _manVer = "";
         const string AppVersion = Ver.Cur;
@@ -1226,43 +1227,68 @@ namespace MmDvmPanel
         void BuildAbout()
         {
             _pageAbout = new Panel { Dock = DockStyle.Fill, BackColor = Theme.Bg, Padding = new Padding(16), Visible = false };
-            var card = new Card { Dock = DockStyle.Fill };
+
+            // 支持本项目：贴底的窄卡，主界面零改动、不影响任何功能
+            var sup = new Card { Dock = DockStyle.Bottom, Height = 116 };
+            AddCardTitle(sup, "支持本项目");
+            var lblSup = new Label
+            {
+                Text = "免费的，没有广告、没有统计 SDK。觉得好用请我喝杯咖啡，功能一点不减。",
+                ForeColor = Theme.Text,
+                Font = Theme.Ui(9.5F),
+                AutoSize = false,
+                Size = new Size(720, 40),
+                Location = new Point(20, 38)
+            };
+            sup.Controls.Add(lblSup);
+
+            var btnQr = Ui.Button("查看赞赏码", Theme.Accent, Color.White, 118, 34);
+            btnQr.Location = new Point(760, 40);
+            btnQr.Click += (s, e) => ShowDonateQr();
+            sup.Controls.Add(btnQr);
+
+            _lblSponsor = new Label
+            {
+                Text = "赞助商：暂无。这一格留给第一家——无线电相关的店铺、天线品牌、写频服务都行，位置很小，不改变任何功能。",
+                ForeColor = Theme.Muted,
+                Font = Theme.Ui(9F),
+                AutoSize = false,
+                Size = new Size(980, 24),
+                Location = new Point(20, 80)
+            };
+            sup.Controls.Add(_lblSponsor);
+            LoadSponsors();
+            _pageAbout.Controls.Add(sup);
+
+            var card = new Card { Dock = DockStyle.Fill, AutoScroll = true };
             AddCardTitle(card, "关于 MMDVM 控制台");
 
             var lbl = new Label
             {
                 ForeColor = Theme.Text,
                 Font = Theme.Ui(9.5F),
-                AutoSize = false,
-                Size = new Size(1010, 330),
+                AutoSize = true,
+                MaximumSize = new Size(1000, 0),
                 Location = new Point(20, 44),
                 Text =
-                    "MMDVM 控制台  v" + AppVersion + "\r\n" +
-                    "构建日期：" + DateTime.Now.ToString("yyyy-MM-dd") + "　  运行环境：Windows / .NET Framework 4.8\r\n\r\n" +
+                    "MMDVM 控制台  v" + AppVersion + "　·　构建 " + DateTime.Now.ToString("yyyy-MM-dd") +
+                    "　·　Windows / .NET Framework 4.8\r\n\r\n" +
                     "这是什么\r\n" +
                     "  MMDVMHost（20200630）的图形外壳：启动/停止主机、改配置、看通联记录与日志；串口可以是蓝牙 SPP 出来的虚拟串口，\r\n" +
-                    "  所以板子用蓝牙连着电脑也能跑。\r\n" +
-                    "  主机程序已内嵌在这个 exe 里，单独一个文件就能跑；第一次启动会把主机释放到 %LOCALAPPDATA%\\MMDVM控制台\\bin。\r\n" +
-                    "  配置、服务器表、呼号库、日志也都在 %LOCALAPPDATA%\\MMDVM控制台 里，exe 旁边不会多出任何文件，\r\n" +
-                    "  这样误删 exe 旁边的文件也不会把配置搞丢。\r\n\r\n" +
+                    "  所以板子蓝牙连着电脑也能跑。主机程序已内嵌在 exe 里，单文件即用；配置、服务器表、呼号库、日志都在\r\n" +
+                    "  %LOCALAPPDATA%\\MMDVM控制台，exe 旁边不会多出任何文件。\r\n\r\n" +
                     "主要功能\r\n" +
                     "  · 仪表盘：连接状态、串口、频率、主服务器、通联记录、实时日志\r\n" +
-                    "  · 配置：呼号 / DMR ID / 串口 / 频率 / 主服务器下拉选 / 端口 / 密码，保存后重启生效\r\n" +
-                    "  · 服务器与数据：内置 28 台 Brandmeister 主机 + 在线更新 BM 主机表 + 手动添加 / 编辑 / 删除服务器；\r\n" +
-                    "    可筛选、只看在线、62031 探测、填入配置；呼号库下载\r\n" +
-                    "  · 远程控制：切 DMR / Idle、锁定发射、启停进程\r\n" +
-                    "  · 右上角「自动识别」串口、打开 ini、打开日志目录\r\n\r\n" +
-                    "更新服务器\r\n" +
-                    "  " + UpdateApi + "\r\n" +
-                    "  点「检查更新」直接问发布页，按文件清单比对：只有真正变了的文件才下载替换，MMDVM.ini 和日志永远不动；\r\n" +
-                    "  目录里缺文件（主机、服务器表、呼号库）时会自动补上。\r\n" +
-                    "  发布页同时有「完整包」压缩包，解压即用，适合新电脑第一次装。\r\n\r\n" +
-                    "开源仓库\r\n" +
-                    "  " + ReleasesPage
+                    "  · 配置：呼号 / DMR ID / 串口 / 频率 / 主服务器下拉 / 端口 / 密码，保存后重启生效\r\n" +
+                    "  · 服务器与数据：内置 28 台 BM 主机 + 在线更新、筛选、只看在线、62031 探测、呼号库下载\r\n" +
+                    "  · 远程控制：切 DMR / Idle、锁定发射、启停进程；右上角「自动识别」串口、打开 ini / 日志\r\n\r\n" +
+                    "在线更新与仓库\r\n" +
+                    "  更新按文件清单比对，只替换真正变了的文件，MMDVM.ini、日志、呼号库都不会被覆盖；目录缺文件会自动补齐。\r\n" +
+                    "  github.com/" + UpdateRepo + "　（右侧按钮直达，发布页另有「完整包」压缩包，新电脑解压即用）"
             };
             card.Controls.Add(lbl);
 
-            int y = 396;
+            int y = lbl.Bottom + 14;
             var btnCheck = Ui.Button("检查更新", Theme.Accent, Color.White, 118, 34);
             btnCheck.Location = new Point(20, y);
             btnCheck.Click += (s, e) => CheckUpdate();
@@ -1312,20 +1338,106 @@ namespace MmDvmPanel
             };
             card.Controls.Add(_lblUpd);
 
-            var note = new Label
-            {
-                Text = "说明：更新按文件清单比对，只替换真正变了的文件；MMDVM.ini、日志、你自己的呼号库都不会被覆盖；\r\n" +
-                       "目录里缺主机或数据文件时会自动补齐。新电脑首次安装建议直接用发布页的「完整包」。",
-                ForeColor = Theme.Muted,
-                Font = Theme.Ui(8.5F),
-                AutoSize = false,
-                Size = new Size(900, 48),
-                Location = new Point(20, y + 82)
-            };
-            card.Controls.Add(note);
-
             _pageAbout.Controls.Add(card);
             Controls.Add(_pageAbout);
+        }
+
+        void ShowDonateQr()
+        {
+            var f = new Form
+            {
+                Text = "请我喝杯咖啡 · 微信赞赏码",
+                ClientSize = new Size(360, 470),
+                FormBorderStyle = FormBorderStyle.FixedDialog,
+                MaximizeBox = false, MinimizeBox = false,
+                StartPosition = FormStartPosition.CenterParent,
+                BackColor = Theme.Bg, ShowIcon = false, ShowInTaskbar = false,
+                Font = Theme.Ui(9.5F)
+            };
+            try
+            {
+                var asm = System.Reflection.Assembly.GetExecutingAssembly();
+                using (var st = asm.GetManifestResourceStream("qr_donate.png"))
+                {
+                    if (st != null)
+                    {
+                        // 先把流读成独立 Bitmap，资源流关掉后 PictureBox 仍可用
+                        Bitmap bmp;
+                        using (var tmp = Image.FromStream(st)) bmp = new Bitmap(tmp);
+                        var pb = new PictureBox
+                        {
+                            Image = bmp,
+                            SizeMode = PictureBoxSizeMode.Zoom,
+                            Location = new Point(30, 16),
+                            Size = new Size(300, 300)
+                        };
+                        f.Controls.Add(pb);
+                    }
+                }
+            }
+            catch { }
+            f.Controls.Add(new Label
+            {
+                Text = "微信扫码，或截图后用「扫一扫 · 相册」识别。\r\n金额随意，五块十块都算。",
+                ForeColor = Theme.Muted, Font = Theme.Ui(9.5F),
+                AutoSize = false, Size = new Size(320, 48), Location = new Point(20, 322),
+                TextAlign = ContentAlignment.MiddleCenter
+            });
+            var ok = Ui.Button("关闭", Theme.CardAlt, Theme.Text, 100, 32);
+            ok.Location = new Point(130, 386);
+            ok.Click += (s, e) => f.Close();
+            f.Controls.Add(ok);
+            f.ShowDialog(this);
+        }
+
+        // 赞助商名单：docs/sponsors.json（远程），拉不到就保持「暂无」
+        void LoadSponsors()
+        {
+            var t = new Thread(() =>
+            {
+                try
+                {
+                    ServicePointManager.SecurityProtocol |= (SecurityProtocolType)3072;
+                    string u = "https://raw.githubusercontent.com/" + UpdateRepo + "/main/docs/sponsors.json";
+                    string json = "";
+                    using (var wc = new System.Net.WebClient())
+                    {
+                        wc.Encoding = System.Text.Encoding.UTF8;
+                        wc.Headers.Add("User-Agent", "MMDVM-Panel");
+                        json = wc.DownloadString(u);
+                    }
+                    var names = new List<string>();
+                    int i = json.IndexOf("\"sponsors\"");
+                    if (i > 0)
+                    {
+                        int s = json.IndexOf('[', i), e2 = json.LastIndexOf(']');
+                        if (s > 0 && e2 > s)
+                        {
+                            string arr = json.Substring(s, e2 - s);
+                            var parts = arr.Split('{');
+                            for (int k = 1; k < parts.Length && names.Count < 3; k++)
+                            {
+                                int n = parts[k].IndexOf("\"name\"");
+                                if (n < 0) continue;
+                                int q1 = parts[k].IndexOf('"', n + 6);
+                                if (q1 < 0) continue;
+                                int q2 = parts[k].IndexOf('"', q1 + 1);
+                                if (q2 < 0) continue;
+                                string nm = parts[k].Substring(q1 + 1, q2 - q1 - 1).Trim();
+                                if (nm.Length > 0) names.Add(nm);
+                            }
+                        }
+                    }
+                    string text = names.Count == 0
+                        ? "赞助商：暂无。这一格留给第一家——无线电相关的店铺、天线品牌、写频服务都行，位置很小，不改变任何功能。"
+                        : "赞助商：" + string.Join("　·　", names.ToArray()) + "（感谢支持，位置很小，不改变任何功能）";
+                    if (_lblSponsor != null)
+                        Invoke((MethodInvoker)(() => { _lblSponsor.Text = text; }));
+                }
+                catch { }
+            });
+            t.IsBackground = true;
+            t.Start();
         }
 
         void OpenUrl(string url)

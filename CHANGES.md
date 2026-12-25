@@ -1,3 +1,25 @@
+### 「关于」页加支持本项目 + 赞助商位（2026-12-25 追加，仍是 1.24）
+
+变现只做「自愿打赏 + 静态赞助位」，不接任何广告 SDK —— 主界面一行没动，也没有新增网络权限用途。
+
+- 手机端 `MainActivity.openAbout()` 从「一整段文字 + 三个系统按钮」改成四张卡：版本 / 支持本项目 /
+  赞助商 / 版本与仓库；配色与主界面同一套（底 `0E1116`、卡 `161B22`、边框 `28303B`、强调 `4FC3F7`）
+- 赞赏码走本地资源 `assets/qr_donate.png`（186 KB），点「微信赞赏码」弹出 232dp 二维码，微信扫或长按识别；
+  不联网、不埋点
+- 赞助商名单读 `docs/sponsors.json`（raw.githubusercontent），拉不到就用包内 `assets/sponsors.json`，
+  最多显示 3 家；换人 / 加减只改这一个文件，不用重新发版
+- 爱发电地址留了常量 `AFDIAN_URL`（现为空）；填上就自动多出「爱发电 · 月度赞助 / 单次」主按钮，
+  空着就只显示赞赏码，不出现灰按钮
+- PC 面板「关于 / 更新」页贴底加了「支持本项目」窄卡（说明一行 + 「查看赞赏码」），赞赏码以
+  `/resource:qr_donate.png` 内嵌进 exe，仍是单文件；赞助商同样读 `docs/sponsors.json`
+- 顺手把 PC 关于页正文压紧：原来固定的 330px 文本框改成 `AutoSize + MaximumSize`，按钮行跟着文本走，
+  底部窄卡挤占高度会溢出 —— 现在 1136×739 默认尺寸下不出滚动条（卡本身留了 `AutoScroll` 兜底）
+
+坑记两条：① `ScrollView` 里同一个 LinearLayout 被 `addView` 两次会抛
+`IllegalStateException: The specified child already has a parent`，点「关于」直接闪退；
+② `Image.FromStream(资源流)` 赋值给 PictureBox 后立刻关流，GDI+ 会在后面报「一般性错误」，
+要先 `new Bitmap(tmp)` 复制一份。
+
 ### PC 面板三套界面配色（2026-12-25 追加，仍是 1.24）
 
 参考 APRSLocus（`dariondong/APRSLocus`，`lib/model/theme.dart` + `theme_controller.dart`
