@@ -368,6 +368,15 @@ public class MainActivity extends Activity implements HostCore.Sink {
     }
 
     private static int mapColor(int col, int[] from, int[] to) {
+        // 材质模式下「面」带半透明 alpha，整数不会等于任何令牌，
+        // 所以先按角色归槽再换，否则换配色时卡片底色还留在上一套
+        int r = roleOf(col | 0xFF000000);
+        if (r >= 0) {
+            int ni = to[r];
+            if (matIdx > 0 && (r == R_BG2 || r == R_SURF || r == R_SURFALT || r == R_SURF2))
+                ni = (ni & 0x00FFFFFF) | (col & 0xFF000000);
+            return ni;
+        }
         for (int i = 0; i < from.length; i++) if (from[i] == col) return to[i];
         return col;
     }
@@ -511,10 +520,14 @@ public class MainActivity extends Activity implements HostCore.Sink {
                 public void onClick(View v) {
                     matIdx = idx;
                     getSharedPreferences("cfg", MODE_PRIVATE).edit().putInt("material", idx).apply();
-                    // 材质要重新铺壁纸，重建一次主界面最省事
-                    if (curCfgDialog != null) curCfgDialog.dismiss();
+                    // 材质要重新铺壁纸，重建一次主界面最省事；重建完把配置对话框再打开，
+                    // 免得用户改到一半被弹回主界面（未点的输入会按已保存值重填）
+                    boolean reopen = curCfgDialog != null;
+                    if (curCfgDialog != null) { try { curCfgDialog.dismiss(); } catch (Throwable ignored) { } }
+                    curCfgDialog = null;
                     enterMain();
                     setStatus("界面材质：" + (idx == 0 ? "无（纯色）" : MAT_NAMES[idx]), "#66BB6A");
+                    if (reopen) openBasicConfig();
                 }
             });
             mrow1.addView(chip);
@@ -3198,7 +3211,7 @@ public class MainActivity extends Activity implements HostCore.Sink {
             TextView t = new TextView(this);
             t.setText(title);
             t.setTextSize(12f);
-            t.setTextColor(0xFF8B98A8);
+            t.setTextColor(c(0xFF8B98A8));
             t.setPadding(0, 0, 0, dp(8));
             c.addView(t);
         }
