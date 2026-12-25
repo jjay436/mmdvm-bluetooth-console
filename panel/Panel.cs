@@ -23,16 +23,139 @@ namespace MmDvmPanel
 
     static class Theme
     {
-        public static readonly Color Bg = Color.FromArgb(13, 16, 21);
-        public static readonly Color Card = Color.FromArgb(22, 27, 34);
-        public static readonly Color CardAlt = Color.FromArgb(27, 33, 41);
-        public static readonly Color Border = Color.FromArgb(40, 48, 59);
-        public static readonly Color Text = Color.FromArgb(230, 237, 243);
-        public static readonly Color Muted = Color.FromArgb(139, 152, 168);
-        public static readonly Color Accent = Color.FromArgb(47, 129, 247);
-        public static readonly Color Green = Color.FromArgb(46, 160, 67);
-        public static readonly Color Red = Color.FromArgb(248, 81, 73);
-        public static readonly Color Amber = Color.FromArgb(210, 153, 34);
+        // 一套配色。字段名沿用原来的 Theme.Xxx，界面代码不用动
+        public class Palette
+        {
+            public string Id, Name, Note;
+            public Color Bg, Card, CardAlt, Border, Text, Muted, Accent, Green, Red, Amber, Sel, Sunken;
+        }
+
+        // 三套：原深空蓝 + 参考 APRSLocus（lib/domain/theme/theme_controller.dart）
+        // 的 builtin:graphite（石墨，青强调）与 builtin:terminal（终端，绿强调）
+        public static readonly Palette[] Palettes = new Palette[]
+        {
+            new Palette
+            {
+                Id = "deep", Name = "深空蓝", Note = "原来的深色，蓝强调（GitHub 风）",
+                Bg = C(0x0D1015), Card = C(0x161B22), CardAlt = C(0x1B2129), Border = C(0x28303B),
+                Text = C(0xE6EDF3), Muted = C(0x8B98A8), Accent = C(0x2F81F7),
+                Green = C(0x2EA043), Red = C(0xF85149), Amber = C(0xD29922), Sel = C(0x232D3A), Sunken = C(0x0A0D11)
+            },
+            new Palette
+            {
+                Id = "graphite", Name = "石墨", Note = "APRSLocus 石墨：近黑底 + 青色强调",
+                Bg = C(0x0E1116), Card = C(0x171B21), CardAlt = C(0x1F242C), Border = C(0x262D36),
+                Text = C(0xE7EBF0), Muted = C(0x9BA6B4), Accent = C(0x22D3EE),
+                Green = C(0x16A34A), Red = C(0xE11D48), Amber = C(0xD97706), Sel = C(0x39424E), Sunken = C(0x05070A)
+            },
+            new Palette
+            {
+                Id = "terminal", Name = "终端", Note = "APRSLocus 终端：墨绿黑底 + 荧光绿强调",
+                Bg = C(0x080B08), Card = C(0x101510), CardAlt = C(0x182018), Border = C(0x1E2A1E),
+                Text = C(0xD7F5DE), Muted = C(0x86A88E), Accent = C(0x4ADE80),
+                Green = C(0x16A34A), Red = C(0xE11D48), Amber = C(0xD97706), Sel = C(0x2F4030), Sunken = C(0x040604)
+            }
+        };
+
+        static Color C(int rgb)
+        {
+            return Color.FromArgb((rgb >> 16) & 0xFF, (rgb >> 8) & 0xFF, rgb & 0xFF);
+        }
+
+        public static Palette Current = Palettes[0];
+
+        public static Color Bg { get { return Current.Bg; } }
+        public static Color Card { get { return Current.Card; } }
+        public static Color CardAlt { get { return Current.CardAlt; } }
+        public static Color Border { get { return Current.Border; } }
+        public static Color Text { get { return Current.Text; } }
+        public static Color Muted { get { return Current.Muted; } }
+        public static Color Accent { get { return Current.Accent; } }
+        public static Color Green { get { return Current.Green; } }
+        public static Color Red { get { return Current.Red; } }
+        public static Color Amber { get { return Current.Amber; } }
+        public static Color Sel { get { return Current.Sel; } }
+        public static Color Sunken { get { return Current.Sunken; } }
+
+        static string _storePath;
+        public static event Action Changed = delegate { };
+
+        public static void Init(string dir)
+        {
+            try
+            {
+                if (!Directory.Exists(dir)) Directory.CreateDirectory(dir);
+                _storePath = Path.Combine(dir, "ui.txt");
+                if (File.Exists(_storePath))
+                {
+                    string id = File.ReadAllText(_storePath).Trim();
+                    var p = Find(id);
+                    if (p != null) Current = p;
+                }
+            }
+            catch { }
+        }
+
+        public static Palette Find(string id)
+        {
+            foreach (var p in Palettes) if (p.Id == id) return p;
+            return null;
+        }
+
+        /// <summary>
+        /// 换配色：把整棵控件树上「等于旧配色」的颜色按键位映射成新配色，
+        /// 再让自绘控件（Card/NavButton/状态芯片）重画。这样不用重建界面、也不丢当前状态。
+        /// </summary>
+        public static void Switch(Palette to, Control root)
+        {
+            if (to == null || to == Current) return;
+            var from = Current;
+            var map = new Dictionary<int, Color>();
+            MapAdd(map, from.Bg, to.Bg);
+            MapAdd(map, from.Card, to.Card);
+            MapAdd(map, from.CardAlt, to.CardAlt);
+            MapAdd(map, from.Border, to.Border);
+            MapAdd(map, from.Text, to.Text);
+            MapAdd(map, from.Muted, to.Muted);
+            MapAdd(map, from.Accent, to.Accent);
+            MapAdd(map, from.Green, to.Green);
+            MapAdd(map, from.Red, to.Red);
+            MapAdd(map, from.Amber, to.Amber);
+            MapAdd(map, from.Sel, to.Sel);
+            MapAdd(map, from.Sunken, to.Sunken);
+
+            Current = to;
+            if (root != null) Repaint(root, map);
+            try { if (_storePath != null) File.WriteAllText(_storePath, to.Id); } catch { }
+            Changed();
+        }
+
+        static void MapAdd(Dictionary<int, Color> map, Color a, Color b)
+        {
+            if (a.ToArgb() != b.ToArgb()) map[a.ToArgb()] = b;
+        }
+
+        static void Repaint(Control c, Dictionary<int, Color> map)
+        {
+            Color back = c.BackColor, fore = c.ForeColor;
+            bool dirty = false;
+            Color nb;
+            if (map.TryGetValue(back.ToArgb(), out nb)) { c.BackColor = nb; dirty = true; }
+            if (map.TryGetValue(fore.ToArgb(), out nb)) { c.ForeColor = nb; dirty = true; }
+
+            try
+            {
+                var b = c as Button;
+                if (b != null && b.FlatAppearance.BorderSize > 0)
+                {
+                    if (map.TryGetValue(b.FlatAppearance.BorderColor.ToArgb(), out nb)) b.FlatAppearance.BorderColor = nb;
+                }
+            }
+            catch { }
+
+            foreach (Control ch in c.Controls) Repaint(ch, map);
+            if (dirty || c is Panel || c is Card) c.Invalidate(true);
+        }
 
         public static Font Ui(float size, FontStyle style = FontStyle.Regular)
         {
@@ -120,6 +243,7 @@ namespace MmDvmPanel
         static Dictionary<string, string[]> _idsDetail;
         static bool _idsTried;
         Panel _headBar, _navBar;
+        readonly List<Button> _themeBtns = new List<Button>();
         string _tailPath;
         long _tailPos = -1;
         CheckBox _chkScroll;
@@ -186,6 +310,8 @@ namespace MmDvmPanel
             _iniPath = Path.Combine(_baseDir, "MMDVM.ini");
             if (!File.Exists(_iniPath)) ExtractRes(ResIni, _iniPath);   // 首次运行放出内置配置模板
             _ini = new IniFile(_iniPath);
+            // 界面配色：读上次选的那套（ConfigDir\ui.txt），再建界面
+            Theme.Init(ConfigDir());
             // 呼号详情（城市/地区）后台载入，不阻塞界面
             new System.Threading.Thread(() => { try { LoadIdsDetail(); } catch { } }) { IsBackground = true }.Start();
             // TLS 1.2：GitHub、BM 接口都要求，.NET 4.8 默认不一定打开
@@ -363,7 +489,7 @@ namespace MmDvmPanel
             {
                 if (e.Index < 0) return;
                 bool sel = (e.State & DrawItemState.Selected) == DrawItemState.Selected;
-                using (var b = new SolidBrush(sel ? Color.FromArgb(35, 45, 58) : Theme.CardAlt))
+                using (var b = new SolidBrush(sel ? Theme.Sel : Theme.CardAlt))
                     e.Graphics.FillRectangle(b, e.Bounds);
                 TextRenderer.DrawText(e.Graphics, _cboPort.Items[e.Index].ToString(),
                     _cboPort.Font, e.Bounds, Theme.Text, TextFormatFlags.Left | TextFormatFlags.VerticalCenter);
@@ -579,7 +705,7 @@ namespace MmDvmPanel
             _grid.ColumnHeadersDefaultCellStyle.Font = Theme.Ui(10F);
             _grid.DefaultCellStyle.BackColor = Theme.Card;
             _grid.DefaultCellStyle.ForeColor = Theme.Text;
-            _grid.DefaultCellStyle.SelectionBackColor = Color.FromArgb(35, 45, 58);
+            _grid.DefaultCellStyle.SelectionBackColor = Theme.Sel;
             _grid.DefaultCellStyle.SelectionForeColor = Theme.Text;
             _grid.Columns.Add("t", "时间");
             _grid.Columns.Add("call", "呼号");
@@ -632,13 +758,13 @@ namespace MmDvmPanel
             };
             _rc2Id = new Label
             {
-                Text = "DMR ID —", Font = Theme.Ui(10F), ForeColor = Color.FromArgb(79, 195, 247),
+                Text = "DMR ID —", Font = Theme.Ui(10F), ForeColor = Theme.Accent,
                 AutoSize = false, Width = 340, Height = 22, Location = new Point(2, 56),
                 TextAlign = ContentAlignment.MiddleLeft
             };
             _rc2Where = new Label
             {
-                Text = "城市 —", Font = Theme.Ui(9.5F), ForeColor = Color.FromArgb(176, 190, 197),
+                Text = "城市 —", Font = Theme.Ui(9.5F), ForeColor = Theme.Muted,
                 AutoSize = false, Width = 344, Height = 38, Location = new Point(2, 80)
             };
             _rc2Meta = new Label
@@ -655,12 +781,12 @@ namespace MmDvmPanel
             var rcDiv = new Panel
             {
                 Location = new Point(376, 44), Size = new Size(1, 156),
-                BackColor = Color.FromArgb(44, 56, 70), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Bottom
+                BackColor = Theme.Sel, Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Bottom
             };
 
             var tagNow = new Label
             {
-                Text = "最近", Font = Theme.Ui(8.5F), ForeColor = Color.FromArgb(79, 195, 247),
+                Text = "最近", Font = Theme.Ui(8.5F), ForeColor = Theme.Accent,
                 AutoSize = false, Width = 200, Height = 18, Location = new Point(0, 0),
                 TextAlign = ContentAlignment.MiddleLeft
             };
@@ -672,18 +798,18 @@ namespace MmDvmPanel
             };
             _rcId = new Label
             {
-                Text = "DMR ID —", Font = Theme.Ui(11F), ForeColor = Color.FromArgb(79, 195, 247),
+                Text = "DMR ID —", Font = Theme.Ui(11F), ForeColor = Theme.Accent,
                 AutoSize = false, Height = 22, Location = new Point(2, 60),
                 TextAlign = ContentAlignment.MiddleLeft
             };
             _rcWhere = new Label
             {
-                Text = "城市 —", Font = Theme.Ui(11F), ForeColor = Color.FromArgb(176, 190, 197),
+                Text = "城市 —", Font = Theme.Ui(11F), ForeColor = Theme.Muted,
                 AutoSize = false, Height = 38, Location = new Point(2, 84)
             };
             _rcPos = new Label
             {
-                Text = "位置 —", Font = Theme.Ui(10F), ForeColor = Color.FromArgb(143, 163, 176),
+                Text = "位置 —", Font = Theme.Ui(10F), ForeColor = Theme.Muted,
                 AutoSize = false, Height = 22, Location = new Point(2, 122),
                 TextAlign = ContentAlignment.MiddleLeft
             };
@@ -752,7 +878,7 @@ namespace MmDvmPanel
             _log = new RichTextBox
             {
                 Dock = DockStyle.Fill,
-                BackColor = Color.FromArgb(10, 13, 17),
+                BackColor = Theme.Sunken,
                 ForeColor = Theme.Text,
                 BorderStyle = BorderStyle.None,
                 Font = Theme.Mono(9F),
@@ -929,7 +1055,7 @@ namespace MmDvmPanel
             _aprsLog = new RichTextBox
             {
                 Dock = DockStyle.Fill,
-                BackColor = Color.FromArgb(10, 13, 17),
+                BackColor = Theme.Sunken,
                 ForeColor = Theme.Text,
                 BorderStyle = BorderStyle.None,
                 Font = Theme.Mono(9F),
@@ -1505,6 +1631,48 @@ namespace MmDvmPanel
         void BuildConfig()
         {
             _pageCfg = new Panel { Dock = DockStyle.Fill, BackColor = Theme.Bg, Padding = new Padding(16), Visible = false };
+
+            // 界面配色：三套（原深空蓝 + 参考 APRSLocus 的石墨 / 终端）
+            var themeCard = new Card { Dock = DockStyle.Top, Height = 118 };
+            AddCardTitle(themeCard, "界面配色  ·  点一下就换，选择会记住");
+            int tx = 20;
+            foreach (var pal in Theme.Palettes)
+            {
+                var p = pal;
+                var b = new Button
+                {
+                    Text = p.Name,
+                    Size = new Size(132, 38),
+                    Location = new Point(tx, 44),
+                    FlatStyle = FlatStyle.Flat,
+                    BackColor = p.Bg,
+                    ForeColor = p.Accent,
+                    Font = Theme.Ui(10F, FontStyle.Bold),
+                    Cursor = Cursors.Hand,
+                    TabStop = false
+                };
+                b.FlatAppearance.BorderSize = p == Theme.Current ? 2 : 1;
+                b.FlatAppearance.BorderColor = p == Theme.Current ? p.Accent : p.Border;
+                b.Click += (s, e) =>
+                {
+                    if (p == Theme.Current) return;
+                    Theme.Switch(p, this);
+                    ApplyThemeButtons();
+                    Info("界面配色已切到「" + p.Name + "」");
+                };
+                themeCard.Controls.Add(b);
+                _themeBtns.Add(b);
+                tx += 144;
+            }
+            themeCard.Controls.Add(new Label
+            {
+                Text = "石墨（青强调）与终端（荧光绿强调）取自 APRSLocus 内置主题，只替换配色令牌，布局与功能完全不变。",
+                ForeColor = Theme.Muted,
+                Font = Theme.Ui(8.5F),
+                AutoSize = true,
+                Location = new Point(20, 88)
+            });
+
             var card = new Card { Dock = DockStyle.Fill };
             AddCardTitle(card, "常用配置  ·  保存后重启生效");
 
@@ -1571,8 +1739,25 @@ namespace MmDvmPanel
             card.Controls.Add(hint);
             card.Height = y + 146;
 
+            // 停靠顺序：集合末尾的控件先生效 —— 让配色卡处在末尾，才占住顶部、下面卡片补剩余
             _pageCfg.Controls.Add(card);
+            _pageCfg.Controls.Add(themeCard);
             Controls.Add(_pageCfg);
+        }
+
+        // 主题按钮自己就是色卡：颜色始终跟着各自的调色板，不参与整树换色映射
+        void ApplyThemeButtons()
+        {
+            for (int i = 0; i < _themeBtns.Count && i < Theme.Palettes.Length; i++)
+            {
+                var p = Theme.Palettes[i];
+                var b = _themeBtns[i];
+                b.BackColor = p.Bg;
+                b.ForeColor = p.Accent;
+                b.FlatAppearance.BorderSize = p == Theme.Current ? 2 : 1;
+                b.FlatAppearance.BorderColor = p == Theme.Current ? p.Accent : p.Border;
+                b.Invalidate();
+            }
         }
 
         void BuildControl()
@@ -1736,7 +1921,7 @@ namespace MmDvmPanel
             _gridSrv.ColumnHeadersDefaultCellStyle.Font = Theme.Ui(8.5F);
             _gridSrv.DefaultCellStyle.BackColor = Theme.Card;
             _gridSrv.DefaultCellStyle.ForeColor = Theme.Text;
-            _gridSrv.DefaultCellStyle.SelectionBackColor = Color.FromArgb(35, 45, 58);
+            _gridSrv.DefaultCellStyle.SelectionBackColor = Theme.Sel;
             _gridSrv.DefaultCellStyle.SelectionForeColor = Theme.Text;
             _gridSrv.Columns.Add("name", "服务器");
             _gridSrv.Columns.Add("host", "地址");
@@ -2037,7 +2222,7 @@ namespace MmDvmPanel
                 int i = _gridSrv.Rows.Add(s.Name, s.Host, s.Port, s.Region, s.State);
                 _gridSrv.Rows[i].Tag = s;
                 if (s.State == "在线") _gridSrv.Rows[i].Cells["state"].Style.ForeColor = Theme.Green;
-                else if (s.State == "主机可达") _gridSrv.Rows[i].Cells["state"].Style.ForeColor = Color.FromArgb(230, 170, 80);
+                else if (s.State == "主机可达") _gridSrv.Rows[i].Cells["state"].Style.ForeColor = Theme.Amber;
                 else if (s.State == "离线" || s.State == "超时") _gridSrv.Rows[i].Cells["state"].Style.ForeColor = Theme.Red;
                 shown++;
             }
@@ -2470,7 +2655,7 @@ namespace MmDvmPanel
             {
                 if (e.Index < 0) return;
                 bool sel = (e.State & DrawItemState.Selected) == DrawItemState.Selected;
-                using (var b = new SolidBrush(sel ? Color.FromArgb(35, 45, 58) : Theme.CardAlt))
+                using (var b = new SolidBrush(sel ? Theme.Sel : Theme.CardAlt))
                     e.Graphics.FillRectangle(b, e.Bounds);
                 TextRenderer.DrawText(e.Graphics, cb.Items[e.Index].ToString(),
                     cb.Font, e.Bounds, Theme.Text, TextFormatFlags.Left | TextFormatFlags.VerticalCenter);
@@ -2526,7 +2711,7 @@ namespace MmDvmPanel
             bool on = p.Tag != null && (bool)p.Tag;
             var g = e.Graphics;
             g.SmoothingMode = SmoothingMode.AntiAlias;
-            using (var b = new SolidBrush(on ? (p == _dotRx ? Theme.Green : Theme.Red) : Color.FromArgb(45, 53, 64)))
+            using (var b = new SolidBrush(on ? (p == _dotRx ? Theme.Green : Theme.Red) : Theme.Border))
                 g.FillEllipse(b, 0, 0, p.Width - 1, p.Height - 1);
         }
 
@@ -2982,7 +3167,7 @@ namespace MmDvmPanel
             string t = line.Length > 1 ? line.Substring(0, 1) : "";
             if (t == "E") c = Theme.Red;
             else if (t == "W") c = Theme.Amber;
-            else if (t == "I") c = Color.FromArgb(125, 170, 220);
+            else if (t == "I") c = Theme.Accent;
             else if (t == "M") c = Theme.Text;
 
             _log.SelectionStart = _log.TextLength;
@@ -3015,7 +3200,7 @@ namespace MmDvmPanel
             var box = new RichTextBox
             {
                 Dock = DockStyle.Fill,
-                BackColor = Color.FromArgb(10, 13, 17),
+                BackColor = Theme.Sunken,
                 ForeColor = Theme.Text,
                 BorderStyle = BorderStyle.None,
                 Font = Theme.Mono(9F),
@@ -3133,7 +3318,7 @@ namespace MmDvmPanel
             string cur = _rcCall.Text;
             if (string.IsNullOrEmpty(cur) || cur == "—") return;
             _rc2Call.Text = cur;
-            _rc2Call.ForeColor = Color.FromArgb(210, 220, 230);
+            _rc2Call.ForeColor = Theme.Text;
             _rc2Id.Text = _rcId.Text;
             _rc2Where.Text = _rcWhere.Text;
             string tail = _rcMeta.Text;

@@ -1,3 +1,18 @@
+### PC 面板三套界面配色（2026-12-25 追加，仍是 1.24）
+
+参考 APRSLocus（`dariondong/APRSLocus`，`lib/model/theme.dart` + `theme_controller.dart`
+的 10 套内置预设）取配色令牌，在原「深空蓝」之外新增两套：
+
+- **石墨**（青强调 `22D3EE`，底 `0E1116`／面 `171B21`）
+- **终端**（荧光绿强调 `4ADE80`，底 `080B08`／面 `101510`）
+
+做法是只换令牌不换布局：`Theme` 由静态字段改成 `Palette` 类 + `Palettes[]`（deep/graphite/
+terminal），对外仍是同名静态属性（`Bg/Card/CardAlt/Border/Text/Muted/Accent/Green/Red/
+Amber/Sel/Sunken`），界面代码一行没动；`Theme.Switch()` 沿控件树把「等于旧令牌」的
+BackColor/ForeColor/BorderColor 按键位映射成新色，不重建窗体、不丢连接状态。
+配置页顶部新增「界面配色 · 点一下就换，选择会记住」色卡卡，选择写入
+`%LocalAppData%\MMDVM控制台\ui.txt`，下次启动自动恢复。面板里散落的硬编码深色也一并
+换成令牌，三套配色下都统一。
 ## v1.24（2026-12-24）
 
 第二轮代码审查。相对 v1.23 是补强 + 修错，版本号沿用 1.24（versionCode 24、versionName 1.24）。
@@ -376,3 +391,4 @@ if (type != "None" && !type.empty())
 - 保存校验：呼号 <3 位 / DMR ID <4 位 / 密码空 → 拒绝保存并提示缺哪一项
 - 蓝牙建链日志修正：只在真正连上后打印，并标明走的是哪条通道（之前会把最后一次失败原因误写成"已建立"）
 - PC 面板 `panel/Panel.cs` 本就有独立输入框（呼号 / DMR ID / 频率 / 主服务器 / 端口 / 密码 + 保存并重启），本次未改动，随版本一起重新打包 exe
+
